@@ -91,7 +91,7 @@ class EntryEntityReconciler:
     The object holds the admission clean-up state of the entry (the shared
     consecutive-observation counts, whether the trusted clean-up is admitted
     and whether it has run) and the record of sparse unique IDs seen disabled
-    in this Home Assistant run). Entry setup calls it from listeners and
+    in this Home Assistant run. Entry setup calls it from listeners and
     after platform forwarding. Each check reads current data from the
     coordinators it received.
     """

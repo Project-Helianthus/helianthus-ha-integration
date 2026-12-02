@@ -153,12 +153,9 @@ def _entry_run_records(
 ) -> tuple[set[str], dict[str, float]]:
     """Record sparse enable observations and return the cleanup and trigger records.
 
-    They are the sparse unique IDs that have caused a reload, the unique IDs
-    seen disabled in the registry during this run (the entities disabled now
-    are added here), and the time of the last reload of each bounded trigger.
-    All three live in the domain data, hold across reloads of the entry, end
-    with the Home Assistant run, and are dropped together for an entry that is
-    no longer configured.
+    This updates the sparse reload record and returns the disabled IDs and
+    trigger times. The three records live through entry reloads and are
+    dropped when the entry is no longer configured or Home Assistant stops.
     """
     entity_entries = tuple(entity_entries)
     seen_disabled = _sparse_reload_unique_ids(
