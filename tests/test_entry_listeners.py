@@ -47,7 +47,6 @@ BUS_KEY = build_bus_device_key(stable_bus_identity_model("BAI00", None), 8)
 LISTENED = (
     "status_coordinator", "device_coordinator", "semantic_coordinator",
     "circuit_coordinator", "radio_coordinator", "fm5_coordinator",
-    "boiler_coordinator", "adapter_info_coordinator",
 )
 
 
@@ -76,9 +75,6 @@ class _Reconciler:
 
     def run_trusted_cleanup(self, reason: str) -> None:
         self.calls.append(("trusted-cleanup", reason))
-
-    def auto_enable_sparse_entities(self, reason: str) -> None:
-        self.calls.append(("auto-enable", reason))
 
     def cleanup_nonexportable_radio_registry_entries(self, keys, reason: str) -> None:
         self.calls.append(("radio-cleanup", frozenset(keys), reason))
@@ -221,7 +217,6 @@ def test_fm5_mode_change_reloads_at_most_once_per_period(monkeypatch) -> None:
     assert bench.at(PERIOD - 0.001, "fm5_coordinator") == []
     assert bench.at(PERIOD, "fm5_coordinator") == [FM5_REASON]
     assert bench.reload_times == {FM5_MODE_TRIGGER: PERIOD}
-    assert ("auto-enable", "fm5 update") not in bench.reconciler.calls
 
 
 def test_fm5_mode_change_outside_interpreted_mode_does_not_reload(monkeypatch) -> None:
@@ -230,7 +225,7 @@ def test_fm5_mode_change_outside_interpreted_mode_does_not_reload(monkeypatch) -
 
     assert bench.at(0.0, "fm5_coordinator") == []
     assert bench.reload_times == {}
-    assert bench.reconciler.calls[-1] == ("auto-enable", "fm5 update")
+    assert bench.reconciler.calls == []
 
 
 def test_zone_parent_change_shares_one_bounded_trigger_across_listeners(monkeypatch) -> None:
@@ -243,7 +238,6 @@ def test_zone_parent_change_shares_one_bounded_trigger_across_listeners(monkeypa
     assert bench.at(PERIOD, "radio_coordinator") == [PARENT_REASON]
     assert bench.reload_times == {ZONE_PARENT_TRIGGER: PERIOD}
     assert bench.parents.adopted == 4
-    assert not [call for call in bench.reconciler.calls if call[0] == "auto-enable"]
 
 
 def test_triggers_are_held_independently_through_the_listeners(monkeypatch) -> None:
@@ -257,15 +251,14 @@ def test_triggers_are_held_independently_through_the_listeners(monkeypatch) -> N
     assert bench.reload_times == {ZONE_PARENT_TRIGGER: 0.0, FM5_MODE_TRIGGER: 1.0}
 
 
-def test_unchanged_zone_parents_enable_sparse_entities(monkeypatch) -> None:
+def test_unchanged_zone_parents_do_not_schedule_reload(monkeypatch) -> None:
     parents = {"zone-1": ("helianthus", "entry-radio-a")}
     bench = _Bench(monkeypatch, parents=parents)
 
     assert bench.at(0.0, "semantic_coordinator") == []
     assert bench.at(0.0, "radio_coordinator") == []
     assert bench.reload_times == {}
-    assert bench.reconciler.calls[-2:] == [
-        ("auto-enable", "semantic update"), ("auto-enable", "radio update")]
+    assert bench.reconciler.calls == []
 
 
 @pytest.mark.parametrize(("coordinator", "data", "reason"), [
@@ -303,7 +296,6 @@ def test_known_inventory_runs_trusted_cleanup_without_reload(monkeypatch) -> Non
         ("evidence", ("BAI00",)),
         ("trusted-cleanup", "trusted non-empty inventory refresh"),
         ("evidence", ("BAI00",)),
-        ("auto-enable", "status update"),
         ("trusted-cleanup", "trusted admission status refresh"),
     ]
 
@@ -319,13 +311,12 @@ def test_radio_update_keeps_the_current_nonexportable_slots(monkeypatch) -> None
     assert bench.listeners.nonexportable_radio_keys == expected
     assert bench.reconciler.calls == [
         ("radio-cleanup", frozenset(expected), "radio update"),
-        ("auto-enable", "radio update"),
     ]
 
     bench.coordinators.radio_coordinator.data = {"radio_devices": []}
     bench.at(1.0, "radio_coordinator")
     assert bench.listeners.nonexportable_radio_keys == set()
-    assert bench.reconciler.calls[-1] == ("auto-enable", "radio update")
+    assert bench.reconciler.calls == [("radio-cleanup", frozenset(expected), "radio update")]
 
 
 def test_delayed_positive_semantic_inventory_predicate() -> None:

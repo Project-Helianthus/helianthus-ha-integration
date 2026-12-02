@@ -236,7 +236,6 @@ def _expected_initial_entities() -> list[tuple[str, str]]:
     expected += [
         ("HelianthusStatusSensor", f"{DAEMON_ID[1]}-{field.key}")
         for field in DAEMON_STATUS_FIELDS
-        if not field.optional
     ]
     expected += [
         ("HelianthusStatusSensor", f"{ADAPTER_ID[1]}-{field.key}")

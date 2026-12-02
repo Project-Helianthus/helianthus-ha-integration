@@ -62,8 +62,9 @@ Four records stay in the domain data (`hass.data[DOMAIN]`), keyed by entry id,
 because they must outlive the runtime, which is discarded on every unload:
 
 - `_sparse_reload_unique_ids` and `_sparse_seen_disabled_unique_ids`: the
-  sparse run record. Each sparse entity gets one reload per Home Assistant run,
-  so the record must hold across the reloads it causes.
+  sparse run record. It records when Home Assistant reloads an entry after a
+  user enables a previously disabled sparse entity. Optional sensor setup
+  can use that record while the value is null.
 - `_trigger_reload_times`: the time of the last reload of each bounded
   trigger, which must hold across reloads for the ten-minute bound to apply.
 - `_admission_cleanup_counts`: the admission clean-up count. It must survive a
@@ -150,8 +151,8 @@ delegate to setup and teardown, and the platform list lives in
    the domain data, create one `EntryEntityReconciler` on the registries, the
    coordinators, the inventory identities and that record, then record the
    first admission observation. The phase returns an `EntityReconciliation`
-   with the admission, the reconciler and the trigger record. The reconciler
-   and the listeners share one reload request from
+   with the admission, the reconciler and the trigger record. The listeners
+   use the reload request from
    [entry listeners](https://github.com/Project-Helianthus/helianthus-ha-integration/blob/main/custom_components/helianthus/entry_listeners.py),
    created just before this phase: the first request of the setup schedules
    the entry's reload and later requests are ignored.
@@ -257,8 +258,8 @@ object, created once per setup. Its state is:
 - the sparse run record: the sparse unique IDs that have had their one reload
   in this Home Assistant run, and the unique IDs seen disabled in the registry
   in this run. Setup reads both sets from the domain data, claims the reload of
-  an entity that the registry shows enabled again, and hands the same sets in;
-  the reconciler updates them in place, so they hold across reloads;
+  an entity that the registry shows enabled again. The reconciler records
+  observed disabled IDs in the shared set;
 - the sparse unique-ID patterns of the entry, and the coordinators and the
   first-refresh inventory, which every check reads when it runs.
 
@@ -272,25 +273,22 @@ Setup calls the reconciler from its listeners and after platform forwarding:
   whether or not the trusted clean-up is admitted, and on each radio update
   that reports non-exportable slots. It removes the entity rows of those slots
   and of missing radio slots, then their device rows that no entity uses.
-- `auto_enable_sparse_entities` on the status, semantic, circuit, radio,
-  function-module, boiler and adapter-info updates. It writes nothing to the
-  entity registry: a live sparse status value without an entity schedules one
-  reload, once per unique ID in this run, so the sensor platform creates that
-  entity.
 - `run_trusted_cleanup` after platform forwarding and on trusted device and
   status refreshes. It runs at most once per setup and only when admitted:
   obsolete entity removal, the record of the sparse entities that are
-  disabled, the status-sensor reload check above and obsolete device removal,
-  in that order. Otherwise it logs that the clean-up waits for trusted
+  disabled, and obsolete device removal, in that order. Otherwise it logs that the clean-up waits for trusted
   admission and inventory.
 
 A sparse entity, one whose value is absent when it is created, is created
 enabled and hidden through its visibility default; it is never disabled. The
-integration never writes the enabled state of an entity, neither to disable
-nor to enable, so no reload is tied to an enable by the integration. An entity
-that someone disabled stays disabled: the reconciler only records it as seen
-disabled, so setup recognises a later enable. The reconciler is not a runtime
+integration never writes the enabled state of an entity, so no reload is
+tied to an enable by the integration. An entity that someone disabled stays
+disabled. The reconciler records it so setup recognises a later enable. The reconciler is not a runtime
 field; only the listeners and the platform-registration phase reach it.
+
+The Admission Repair Code sensor is present from setup even when its value is
+null. Its registry row survives later null values and updates arrive without
+reloading the entry.
 
 ## Coordinator listeners and bounded reloads
 
@@ -301,20 +299,18 @@ the setup was built from:
 
 - device and status updates: a bus device outside the first-refresh
   inventory requests a reload; otherwise they record the admission evidence
-  and run the trusted clean-up when it is admitted (the status update runs the
-  status-sensor reload check first);
+  and run the trusted clean-up when it is admitted;
 - semantic update: a changed zone-parent resolution requests the bounded
   zone-parent reload; a new zone or a newly present hot-water payload requests
-  a reload; otherwise the status-sensor reload check runs;
+  a reload;
 - circuit update: a new circuit index requests a reload;
 - radio update: the non-exportable slots are removed from the registry and
   kept for the clean-up after platform forwarding; a changed zone-parent
   resolution requests the bounded zone-parent reload; a new exportable slot
-  requests a reload after the status-sensor reload check;
+  requests a reload;
 - function-module update: a mode change into or out of the interpreted mode
   requests the bounded mode reload; a new cylinder in the interpreted mode
-  requests a reload;
-- boiler and adapter-info updates run the status-sensor reload check.
+  requests a reload.
 
 No listener enables or disables an entity.
 

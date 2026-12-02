@@ -12,8 +12,8 @@ asked for.
 
 The stated rules: the integration never writes the enabled state of an
 entity, so a sparse entity keeps its state whatever its value and causes no
-reload. The optional status sensor, created only while live or after its
-reload, has at most one reload per entry per Home Assistant run.
+reload. The repair-code sensor always starts with the entry and is hidden
+by default if it starts null.
 """
 
 from __future__ import annotations
@@ -50,8 +50,7 @@ ENTRY = "entry-a"
 SETTLED_KEY = "_sparse_reload_unique_ids"
 POLLS = 60
 VALUE = {"boiler": 120, "repair": "synthetic_repair"}
-LIVE_STATUS = "sparse status entities became live"
-LISTENED = ("device_coordinator", "status_coordinator", "boiler_coordinator")
+LISTENED = ("device_coordinator", "status_coordinator")
 RUNTIME_KEYS = {"HelianthusBoilerCoordinator": "boiler_coordinator",
                 "HelianthusStatusCoordinator": "status_coordinator"}
 
@@ -134,12 +133,9 @@ class Bench:
         return self.entry.runtime_data
 
     async def _forward(self, entry, platforms):
-        """Sensor platform: the repair-code sensor is created while live or once reloaded."""
-        daemon = entry.runtime_data.coordinators.status_coordinator.data["daemon"]
+        """Model the repair-code sensor being forwarded from setup."""
         uid = repair_uid(entry.entry_id)
-        if (daemon.get("admission_repair_code") is not None
-                or uid in settled_ids(self.setup, entry.entry_id)) and uid not in (
-                self.harness.entities.unique_ids()):
+        if uid not in self.harness.entities.unique_ids():
             self.harness.entities.add(entry.entry_id, uid)
 
     async def _drain(self):
@@ -255,7 +251,7 @@ def test_alternating_sparse_entity_keeps_its_state_without_a_reload(
 @pytest.mark.parametrize("phase", (1, 3), ids=("every-poll", "every-third-poll"))
 @pytest.mark.parametrize("value_first", (False, True), ids=("null-first", "value-first"))
 @pytest.mark.parametrize("present", (False, True), ids=("absent", "present"))
-def test_alternating_repair_code_sensor_settles_present_after_one_integration_reload(
+def test_alternating_repair_code_keeps_its_registry_row(
         paths_harness, logs, present, value_first, phase):
     paths_harness.data["HelianthusCoordinator"] = [paths.INVENTORY_DEVICE]
     if present:
@@ -267,15 +263,11 @@ def test_alternating_repair_code_sensor_settles_present_after_one_integration_re
 
     history = drive(paths_harness, bench, values, repair_uid())
 
-    # Live at the first setup: the platform creates it and the single trusted
-    # clean-up of that setup sees it live, so it is never removed.
-    assert reload_reasons(logs) == ([] if value_first else [LIVE_STATUS])
     entity_id = f"sensor.{repair_uid().replace('-', '_')}"
-    assert history[-1] == (entity_id, None)
-    unsettled = [i for i, state in enumerate(history) if state != (entity_id, None)]
-    assert max(unsettled, default=0) < POLLS // 3, history
-    assert bench.ha_reloads == 0  # added and removed, never enabled in the registry
-    assert settled_ids(setup) == (set() if value_first else {repair_uid()})
+    assert set(history) == {(entity_id, None)}
+    assert reload_reasons(logs) == []
+    assert (bench.ha_reloads, bench.setups) == (0, 1)
+    assert settled_ids(setup) == set()
 
 
 def test_null_from_the_start_stays_enabled_without_a_reload(paths_harness, logs):
@@ -308,82 +300,19 @@ def test_value_gained_leaves_a_disabled_entity_disabled(paths_harness, logs, dis
     assert (bench.ha_reloads, bench.setups) == (0, 1)
 
 
-def test_repair_code_null_from_the_start_is_removed_once_without_a_reload(paths_harness, logs):
-    paths_harness.data["HelianthusCoordinator"] = [paths.INVENTORY_DEVICE]
-    paths_harness.entities.add(ENTRY, repair_uid())
-    setup, (entry,) = shared_hass(ENTRY)
-    bench = Bench(paths_harness, setup, entry, "repair")
+@pytest.mark.parametrize("gains_value", (False, True))
+def test_repair_code_registry_identity_is_stable_across_polls(paths_harness, logs, gains_value):
+    bench = repair_bench(paths_harness)
+    values = [None] * POLLS
+    if gains_value:
+        values[6:] = [VALUE["repair"]] * (POLLS - 6)
 
-    history = drive(paths_harness, bench, [None] * POLLS, repair_uid())
+    history = drive(paths_harness, bench, values, repair_uid())
 
     entity_id = f"sensor.{repair_uid().replace('-', '_')}"
-    assert transitions(history) == [((entity_id, None), None)]
+    assert set(history) == {(entity_id, None)}
     assert reload_reasons(logs) == []
-
-
-def test_repair_code_gained_once_is_added_once_with_one_integration_reload(paths_harness, logs):
-    paths_harness.data["HelianthusCoordinator"] = [paths.INVENTORY_DEVICE]
-    setup, (entry,) = shared_hass(ENTRY)
-    bench = Bench(paths_harness, setup, entry, "repair")
-    values = [None] * 6 + [VALUE["repair"]] * (POLLS - 6)
-
-    history = drive(paths_harness, bench, values, repair_uid())
-
-    entity_id = f"sensor.{repair_uid().replace('-', '_')}"
-    assert transitions(history) == [(None, (entity_id, None))]
-    assert reload_reasons(logs) == [LIVE_STATUS]
-
-
-def test_repair_code_reload_that_sees_null_still_creates_the_sensor_once(
-        paths_harness, logs):
-    """The allowance is spent when the reload is scheduled; a null at reload creates it too."""
-    paths_harness.data["HelianthusCoordinator"] = [paths.INVENTORY_DEVICE]
-    setup, (entry,) = shared_hass(ENTRY)
-
-    class NullAtEveryReload(Bench):
-        async def _reload_if_requested(self, value):
-            integration = take(self.setup.requests, self.entry.entry_id)
-            for _ in range(integration):
-                assert await entry_cleanup.async_unload_entry(self.setup.hass, self.entry) is True
-                await self.start(None)
-
-    bench = NullAtEveryReload(paths_harness, setup, entry, "repair")
-    values = [alternating(i, VALUE["repair"], value_first=False) for i in range(POLLS)]
-
-    history = drive(paths_harness, bench, values, repair_uid())
-
-    entity_id = f"sensor.{repair_uid().replace('-', '_')}"
-    assert history[-1] == (entity_id, None)
-    assert reload_reasons(logs) == [LIVE_STATUS]
-    assert settled_ids(setup) == {repair_uid()}
-
-
-def _sensor_platform_unique_ids(reloaded, repair_code):
-    import test_sensor as sensor_tests
-    from custom_components.helianthus import sensor_setup
-
-    payload = sensor_tests._build_payload(boiler_device_id=None)
-    payload["status_coordinator"] = sensor_tests._FakeCoordinator(
-        {"daemon": {"admission_repair_code": repair_code}, "adapter": {}})
-    payload["daemon_device_id"] = ("helianthus", "daemon-entry-1")
-    hass = sensor_tests._FakeHass()
-    if reloaded:
-        hass.data[DOMAIN] = {SETTLED_KEY: {"entry-1": {"daemon-entry-1-admission_repair_code"}}}
-    entities: list = []
-    asyncio.run(sensor_setup.async_setup_entry(
-        hass, sensor_tests._FakeEntry("entry-1", payload), entities.extend))
-    return {getattr(e, "_attr_unique_id", ""): e for e in entities}
-
-
-@pytest.mark.parametrize("repair_code", (None, "admission_degraded"), ids=("null", "live"))
-def test_sensor_platform_creates_a_reloaded_repair_code_sensor_whether_or_not_null(repair_code):
-    created = _sensor_platform_unique_ids(True, repair_code)
-    entity = created["daemon-entry-1-admission_repair_code"]
-    assert entity.native_value == repair_code
-
-
-def test_sensor_platform_still_skips_a_null_repair_code_sensor_before_its_reload():
-    assert "daemon-entry-1-admission_repair_code" not in _sensor_platform_unique_ids(False, None)
+    assert bench.setups == 1
 
 
 def test_the_public_record_reader_is_entry_scoped_and_read_only():
@@ -407,24 +336,23 @@ def repair_bench(harness, *, entry_id=ENTRY, setup=None):
     return Bench(harness, setup, entry, "repair")
 
 
-def test_each_unique_id_of_an_entry_has_its_own_bound(paths_harness, logs):
-    """The status reload records only its own unique ID, and a person's enable
-    of another entity of the entry records only that one."""
+def test_status_update_preserves_the_record_of_a_user_enable(paths_harness, logs):
+    """A status value change does not affect a person's enable of a sparse entity."""
     bench = repair_bench(paths_harness)
     boiler_entity_id = f"sensor.{boiler_uid().replace('-', '_')}"
     paths_harness.entities.add(ENTRY, boiler_uid())
     paths_harness.entities.async_update_entity(boiler_entity_id, disabled_by="user")
     alternate = [alternating(i, VALUE["repair"], value_first=False) for i in range(POLLS)]
     drive(paths_harness, bench, alternate[:POLLS // 2], repair_uid())
-    assert settled_ids(bench.setup) == {repair_uid()}
+    assert settled_ids(bench.setup) == set()
 
     paths_harness.entities.async_update_entity(boiler_entity_id, disabled_by=None)
     drive_more(paths_harness, bench, alternate[POLLS // 2:], repair_uid())
 
-    assert reload_reasons(logs) == [LIVE_STATUS]
+    assert reload_reasons(logs) == []
     assert bench.ha_reloads == 1
     assert entity_state(paths_harness, boiler_uid()) == (boiler_entity_id, None)
-    assert settled_ids(bench.setup) == {repair_uid(), boiler_uid()}
+    assert settled_ids(bench.setup) == {boiler_uid()}
 
 
 def drive_more(harness, bench, values, unique_id):
@@ -439,35 +367,6 @@ def drive_more(harness, bench, values, unique_id):
     return history
 
 
-def test_each_entry_has_its_own_bound(paths_harness, logs):
-    """Two entries in one run: each entry's status sensor gets its own reload."""
-    setup, _ = shared_hass("entry-a", "entry-b")
-    benches = [repair_bench(paths_harness, entry_id=entry_id, setup=setup)
-               for entry_id in ("entry-a", "entry-b")]
-    values = [alternating(i, VALUE["repair"], value_first=False) for i in range(POLLS)]
-
-    for bench in benches:
-        drive(paths_harness, bench, values, repair_uid(bench.entry.entry_id))
-
-    assert reload_reasons(logs, "entry-a") == [LIVE_STATUS]
-    assert reload_reasons(logs, "entry-b") == [LIVE_STATUS]
-    assert setup.hass.data[DOMAIN][SETTLED_KEY] == {
-        "entry-a": {repair_uid("entry-a")}, "entry-b": {repair_uid("entry-b")}}
-
-
-def test_a_new_home_assistant_run_starts_a_new_period(paths_harness, logs):
-    """The bound ends with the run: fresh domain data admits one more reload."""
-    values = [alternating(i, VALUE["repair"], value_first=False) for i in range(POLLS)]
-    first = repair_bench(paths_harness)
-    drive(paths_harness, first, values, repair_uid())
-    second = repair_bench(paths_harness)
-
-    history = drive(paths_harness, second, values, repair_uid())
-
-    assert reload_reasons(logs) == [LIVE_STATUS, LIVE_STATUS]
-    assert history[-1] == (f"sensor.{repair_uid().replace('-', '_')}", None)
-
-
 def test_the_record_of_a_removed_entry_is_dropped(paths_harness, logs):
     """A later setup drops the record of an entry that is no longer configured."""
     setup, entries = shared_hass("entry-a", "entry-b")
@@ -477,6 +376,7 @@ def test_the_record_of_a_removed_entry_is_dropped(paths_harness, logs):
     for bench in benches:
         drive(paths_harness, bench, values, repair_uid(bench.entry.entry_id))
     assert set(setup.hass.data[DOMAIN][SETTLED_KEY]) == {"entry-a", "entry-b"}
+    setup.hass.data[DOMAIN][SETTLED_KEY]["entry-a"].add(boiler_uid("entry-a"))
     entry_a = entries[0]
     setup.hass.config_entries.async_entries = lambda domain: [entry_a]
 
@@ -485,7 +385,7 @@ def test_the_record_of_a_removed_entry_is_dropped(paths_harness, logs):
         await benches[0].start(VALUE["repair"])
     asyncio.run(asyncio.wait_for(reload_entry_a(), timeout=20))
 
-    assert setup.hass.data[DOMAIN][SETTLED_KEY] == {"entry-a": {repair_uid("entry-a")}}
+    assert setup.hass.data[DOMAIN][SETTLED_KEY] == {"entry-a": {boiler_uid("entry-a")}}
 
 
 @pytest.fixture
@@ -562,16 +462,14 @@ class PlatformBench(Bench):
     Home Assistant behaviour that it models: an entity handed to the platform
     callback gets a registry row when its unique ID has none, and becomes a live
     entity only while its row is enabled; unloading the entry drops every live
-    entity. ``null_at_reload`` makes every reload, the integration's and the one
-    Home Assistant defers, set up while the sparse value is null.
+    entity.
     """
 
     runtime_keys = {**RUNTIME_KEYS, "HelianthusRadioDeviceCoordinator": "radio_coordinator"}
     listened = (*LISTENED, "radio_coordinator")
 
-    def __init__(self, harness, setup, entry, kind, *, null_at_reload=False):
+    def __init__(self, harness, setup, entry, kind):
         super().__init__(harness, setup, entry, kind)
-        self.null_at_reload = null_at_reload
         self.created: dict[str, object] = {}
 
     async def _forward(self, entry, platforms):
@@ -589,9 +487,6 @@ class PlatformBench(Bench):
 
         await sensor_setup.async_setup_entry(self.setup.hass, entry, add_entities)
 
-    async def _reload_if_requested(self, value):
-        await super()._reload_if_requested(None if self.null_at_reload else value)
-
     def live_entity(self, unique_id):
         """The entity Home Assistant shows for ``unique_id``, or None."""
         state = entity_state(self.harness, unique_id)
@@ -606,10 +501,9 @@ def platform_bench(harness, kind, **kwargs):
     return PlatformBench(harness, setup, entry, kind, **kwargs)
 
 
-def test_real_platform_repair_code_null_at_its_reload_then_shown_without_more_reloads(
+def test_real_platform_repair_code_started_null_updates_without_reloading(
         paths_harness, logs):
-    """The reviewer's case: the one reload sees null, then the code appears and stays."""
-    bench = platform_bench(paths_harness, "repair", null_at_reload=True)
+    bench = platform_bench(paths_harness, "repair")
     values = [None] * 4 + [VALUE["repair"]] * (POLLS - 4)
 
     history = drive(paths_harness, bench, values, repair_uid())
@@ -617,9 +511,9 @@ def test_real_platform_repair_code_null_at_its_reload_then_shown_without_more_re
     entity = bench.live_entity(repair_uid())
     assert entity is not None, history
     assert entity.native_value == VALUE["repair"]
-    assert reload_reasons(logs) == [LIVE_STATUS]
-    assert bench.setups == 2
-    assert entry_setup.sparse_entity_has_reloaded(bench.setup.hass, ENTRY, repair_uid())
+    assert reload_reasons(logs) == []
+    assert bench.setups == 1
+    assert entity._attr_entity_registry_visible_default is False
 
 
 def test_real_platform_radio_metadata_that_goes_null_stays_shown_without_reloads(
@@ -640,11 +534,9 @@ def test_real_platform_radio_metadata_that_goes_null_stays_shown_without_reloads
     assert (bench.ha_reloads, bench.setups) == (0, 1)
 
 
-@pytest.mark.parametrize(("kind", "unique_id"), (("repair", repair_uid()), ("radio", radio_uid())),
-                         ids=("repair-code", "radio-metadata"))
-def test_real_platform_never_creates_a_sparse_sensor_that_stays_null(
-        paths_harness, logs, kind, unique_id):
-    bench = platform_bench(paths_harness, kind)
+def test_real_platform_skips_optional_radio_metadata_that_stays_null(paths_harness, logs):
+    unique_id = radio_uid()
+    bench = platform_bench(paths_harness, "radio")
 
     history = drive(paths_harness, bench, [None] * POLLS, unique_id)
 
@@ -652,5 +544,4 @@ def test_real_platform_never_creates_a_sparse_sensor_that_stays_null(
     assert unique_id not in bench.created
     assert reload_reasons(logs) == []
     assert bench.setups == 1
-    if kind == "radio":
-        assert radio_uid(key="hardware_identifier") in bench.created
+    assert radio_uid(key="hardware_identifier") in bench.created

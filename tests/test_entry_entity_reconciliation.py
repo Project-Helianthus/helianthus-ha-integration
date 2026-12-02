@@ -128,7 +128,7 @@ def _obsolete_registry(harness):
     add(ENTRY, f"{ENTRY}-radio-0c-01-sensor-room_temperature_c")
     removed.add(f"{ENTRY}-radio-0c-01-sensor-room_temperature_c")
     add(ENTRY, f"daemon-{ENTRY}-admission_repair_code")
-    removed.add(f"daemon-{ENTRY}-admission_repair_code")
+    kept.add(f"daemon-{ENTRY}-admission_repair_code")
     add(ENTRY, f"{ENTRY}-bus-synthetic_module-0x26-ebus-address")
     removed.add(f"{ENTRY}-bus-synthetic_module-0x26-ebus-address")
     add(ENTRY, f"{ENTRY}-schedule-zone_1-heating", domain="calendar")
@@ -152,12 +152,12 @@ def _obsolete_registry(harness):
 
 def test_trusted_cleanup_removes_obsolete_entities_and_devices_and_keeps_the_rest(harness, logs):
     """Removed entities: the retired fan, valve and switch domains; a cylinder number;
-    the sensor of a radio slot merged into a bus device; the null repair-code
-    sensor; the address of a missing bus device; a schedule calendar of the
+    the sensor of a radio slot merged into a bus device; the address of a
+    missing bus device; a schedule calendar of the
     index-based zone form. Removed devices: the retired boiler sub-device, the
     missing bus device, a zone device and the merged radio slot, each without
-    entities. Rows of another platform, a device that still has an entity and
-    the lookalike unique IDs stay.
+    entities. The null repair-code sensor, rows of another platform, a device
+    that still has an entity and the lookalike unique IDs stay.
     """
     removed, kept, retired, survivors = _obsolete_registry(harness)
     harness.data.update(trusted_data(
@@ -174,7 +174,7 @@ def test_trusted_cleanup_removes_obsolete_entities_and_devices_and_keeps_the_res
     assert [r.getMessage() for r in logs.records] == [
         "Helianthus cleanup removed 1 entities and 1 devices for non-exportable radio slots [] "
         "(post-platform setup)",
-        f"Helianthus cleanup removed 6 obsolete entities for entry {ENTRY}",
+        f"Helianthus cleanup removed 5 obsolete entities for entry {ENTRY}",
         f"Helianthus cleanup removed 1 stale schedule entities for entry {ENTRY} "
         "(post-platform setup)",
         f"Helianthus cleanup removed 3 obsolete devices for entry {ENTRY} (post-platform setup)",
@@ -588,39 +588,34 @@ def _repair_status(code):
 
 
 @pytest.mark.parametrize("before", (None, "user", INTEGRATION))
-def test_repair_code_sensor_is_removed_while_null_and_kept_as_it_is_when_live(
-        harness, logs, before):
-    """The status row is removed rather than disabled while its value is null.
-    A row that exists while the value is live keeps its enabled state and
-    causes no reload."""
+def test_repair_code_registry_state_survives_null_and_live_values(harness, logs, before):
     unique_id = f"daemon-{ENTRY}-admission_repair_code"
     setup = _sparse_setup(harness, {}, unique_id, before)
+    original = entity(harness, unique_id)
     assert run(setup, config_entry(ENTRY)) is True
-    assert unique_id not in harness.entities.unique_ids()
+    assert entity(harness, unique_id) is original
+    assert original.disabled_by == before
     assert reload_reasons(logs) == []
 
-    harness.entities.add(ENTRY, unique_id)
-    entity(harness, unique_id).disabled_by = before
     harness.data.update(_repair_status("synthetic_repair"))
     setup = admitted_setup(harness, ENTRY, OTHER)
     writes = _record_registry_writes(harness)
     assert run(setup, config_entry(ENTRY)) is True
     assert writes == []
-    assert entity(harness, unique_id).disabled_by == before
+    assert entity(harness, unique_id) is original
+    assert original.disabled_by == before
     assert reload_reasons(logs) == []
 
 
-def test_a_live_repair_code_without_an_entity_schedules_one_reload(harness, logs):
+def test_live_repair_code_does_not_schedule_a_reload(harness, logs):
     unique_id = f"daemon-{ENTRY}-admission_repair_code"
     harness.data.update(trusted_data(**_repair_status("synthetic_repair")))
     setup = admitted_setup(harness, ENTRY, OTHER)
 
     assert run(setup, config_entry(ENTRY)) is True
 
-    assert unique_id in run_record(setup, RELOADED_KEY)
-    assert reload_reasons(logs) == ["sparse status entities became live"]
-    foreign = f"daemon-{OTHER}-admission_repair_code"
-    assert foreign not in run_record(setup, RELOADED_KEY)
+    assert unique_id not in run_record(setup, RELOADED_KEY)
+    assert reload_reasons(logs) == []
 
 
 # ---------------------------------------------------------------------------
