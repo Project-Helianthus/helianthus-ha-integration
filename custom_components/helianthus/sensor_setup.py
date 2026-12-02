@@ -50,18 +50,6 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
-def _daemon_field_wanted(has_reloaded, daemon_device_id, daemon_status, field) -> bool:
-    """Return whether the daemon status sensor of ``field`` is created.
-
-    An optional field is created while it has a value, and once its sparse
-    entity has had its one reload whether or not the value is null then.
-    ``has_reloaded(unique_id)`` reads the record kept by entry setup.
-    """
-    if not field.optional or daemon_status.get(field.key) is not None:
-        return True
-    return bool(daemon_device_id) and has_reloaded(f"{daemon_device_id[1]}-{field.key}")
-
-
 async def async_setup_entry(
     hass, entry: HelianthusConfigEntry, async_add_entities
 ) -> None:
@@ -90,8 +78,7 @@ async def async_setup_entry(
     sensors.extend(_build_eebus_admin_sensors(data.services.eebus_admin_coordinator, entry))
     sensors.extend(_build_bus_address_sensors(device_coordinator, entry_id))
     sensors.extend(_build_status_sensors(
-        status_coordinator, data.identities.daemon_device_id, adapter_device_id,
-        has_reloaded))
+        status_coordinator, data.identities.daemon_device_id, adapter_device_id))
     sensors.extend(_build_boiler_sensors(
         data.coordinators.boiler_coordinator, entry_id, manufacturer, boiler_device_id))
     sensors.extend(_build_circuit_sensors(
@@ -173,9 +160,9 @@ def _build_bus_address_sensors(device_coordinator, entry_id: str) -> list[Sensor
 
 
 def _build_status_sensors(
-    status_coordinator, daemon_device_id, adapter_device_id, has_reloaded
+    status_coordinator, daemon_device_id, adapter_device_id
 ) -> list[SensorEntity]:
-    """Return the daemon and adapter status sensors; skip unwanted optional fields."""
+    """Return the daemon and adapter status sensors, including null diagnostics."""
     from .sensor import HelianthusStatusSensor
 
     status_entries = status_coordinator.data or {}
@@ -186,7 +173,6 @@ def _build_status_sensors(
             status_coordinator, "Daemon", daemon_status, daemon_device_id, field
         )
         for field in DAEMON_STATUS_FIELDS
-        if _daemon_field_wanted(has_reloaded, daemon_device_id, daemon_status, field)
     ]
     sensors.extend(
         HelianthusStatusSensor(

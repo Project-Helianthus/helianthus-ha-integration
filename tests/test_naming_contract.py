@@ -393,17 +393,6 @@ def test_zone_valve_sensor_unique_id_follows_the_published_field(entry_id, zone_
     assert sensor.native_value is None
 
 
-def test_sparse_reload_read_keys_match_the_platform_controls():
-    from test_system import number_platform, text_platform
-    from custom_components.helianthus import entry_entity_cleanup
-
-    boiler = {f.mutation_field: f.config_key for f in number_platform._BOILER_NUMBER_FIELDS}
-    boiler.update({f.write_key: f.read_key for f in text_platform._BOILER_TEXT_FIELDS})
-    assert entry_entity_cleanup.SPARSE_BOILER_CONFIG_READ_KEYS == boiler
-    system = {f.write_key: f.read_key for f in text_platform._SYSTEM_TEXT_FIELDS}
-    assert entry_entity_cleanup.SPARSE_SYSTEM_TEXT_READ_KEYS == system
-
-
 def test_no_code_path_rewrites_registry_unique_ids():
     for path in sorted(COMPONENT.rglob("*.py")):
         source = path.read_text()

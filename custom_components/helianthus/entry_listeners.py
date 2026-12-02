@@ -162,8 +162,6 @@ class EntryCoordinatorListeners:
             (coordinators.circuit_coordinator, self.handle_circuit_update),
             (coordinators.radio_coordinator, self.handle_radio_update),
             (coordinators.fm5_coordinator, self.handle_fm5_update),
-            (coordinators.boiler_coordinator, self.handle_boiler_update),
-            (coordinators.adapter_info_coordinator, self.handle_adapter_info_update),
         ):
             unsubscribes.append(coordinator.async_add_listener(listener))
         return unsubscribes
@@ -208,7 +206,6 @@ class EntryCoordinatorListeners:
         if current_ids and not current_ids.issubset(self._identities.known_bus_devices):
             self._schedule_reload("new bus devices discovered")
             return
-        self._reconciler.auto_enable_sparse_entities("status update")
         if self._reconciler.cleanup_allowed and current_ids:
             self._reconciler.run_trusted_cleanup("trusted admission status refresh")
 
@@ -219,7 +216,6 @@ class EntryCoordinatorListeners:
         if _semantic_inventory_became_available(payload, self._known_zones, self._known_has_dhw):
             self._schedule_reload("semantic inventory became available")
             return
-        self._reconciler.auto_enable_sparse_entities("semantic update")
 
     def handle_circuit_update(self) -> None:
         payload = self._coordinators.circuit_coordinator.data or {}
@@ -233,7 +229,6 @@ class EntryCoordinatorListeners:
         if current_indexes - self._identities.known_circuit_indexes:
             self._schedule_reload("circuit inventory became available")
             return
-        self._reconciler.auto_enable_sparse_entities("circuit update")
 
     def handle_radio_update(self) -> None:
         payload = self._coordinators.radio_coordinator.data or {}
@@ -248,7 +243,6 @@ class EntryCoordinatorListeners:
         current_keys = exportable_radio_bus_keys(radio_devices)
         if self._reload_on_zone_parent_change():
             return
-        self._reconciler.auto_enable_sparse_entities("radio update")
         if current_keys - self._identities.known_radio_bus_keys:
             self._schedule_reload("radio inventory became available")
 
@@ -274,10 +268,3 @@ class EntryCoordinatorListeners:
         if mode == "INTERPRETED" and (current_indexes - self._identities.known_cylinder_indexes):
             self._schedule_reload("cylinder inventory became available")
             return
-        self._reconciler.auto_enable_sparse_entities("fm5 update")
-
-    def handle_boiler_update(self) -> None:
-        self._reconciler.auto_enable_sparse_entities("boiler update")
-
-    def handle_adapter_info_update(self) -> None:
-        self._reconciler.auto_enable_sparse_entities("adapter info update")

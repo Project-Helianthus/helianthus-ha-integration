@@ -150,8 +150,8 @@ def _entry_run_records(
     entry_id: str,
     active_entry_ids: set[str],
     entity_entries: object,
-) -> tuple[set[str], set[str], dict[str, float]]:
-    """Return the run records of one entry, kept and pruned together.
+) -> tuple[set[str], dict[str, float]]:
+    """Record sparse enable observations and return the cleanup and trigger records.
 
     They are the sparse unique IDs that have caused a reload, the unique IDs
     seen disabled in the registry during this run (the entities disabled now
@@ -180,7 +180,6 @@ def _entry_run_records(
         if entity_entry.platform == DOMAIN and entity_entry.disabled_by is not None
     )
     return (
-        reloaded,
         seen_disabled,
         cast(dict, _entry_record(hass, entry_id, active_entry_ids, _TRIGGER_RELOAD_KEY, dict)),
     )
@@ -215,14 +214,13 @@ def reconcile_entities(
     prepared: PreparedEntry,
     coordinators: DomainCoordinators,
     identities: DeviceIdentities,
-    schedule_reload: Callable[[str], None],
 ) -> EntityReconciliation:
     """Create the entry's reconciler on its run records and record the first admission."""
     from homeassistant.helpers import entity_registry as er
 
     devices = coordinators.device_coordinator.data or []
     admission = update_effective_admission(coordinators.status_coordinator, devices)
-    sparse_reloaded_ids, sparse_seen_disabled_ids, trigger_reload_times = _entry_run_records(
+    sparse_seen_disabled_ids, trigger_reload_times = _entry_run_records(
         hass,
         entry.entry_id,
         prepared.active_entry_ids,
@@ -236,9 +234,7 @@ def reconcile_entities(
         coordinators=coordinators,
         identities=identities,
         admission=admission,
-        sparse_reloaded_ids=sparse_reloaded_ids,
         sparse_seen_disabled_ids=sparse_seen_disabled_ids,
-        schedule_reload=schedule_reload,
         parse_identifier_index=_parse_identifier_index,
     )
     reconciler.record_cleanup_evidence(devices)
@@ -572,7 +568,7 @@ async def _async_run_setup_phases(
 
     schedule_reload = entry_reload_scheduler(hass, entry.entry_id)
     _bind_device_schema_drift(coordinators, capabilities, schedule_reload)
-    reconciliation = reconcile_entities(hass, entry, prepared, coordinators, identities, schedule_reload)
+    reconciliation = reconcile_entities(hass, entry, prepared, coordinators, identities)
     listeners = await async_start_listeners(
         hass, entry, prepared=prepared, connection=connection, coordinators=coordinators,
         identities=identities, reconciliation=reconciliation, schedule_reload=schedule_reload,

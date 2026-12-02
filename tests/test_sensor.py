@@ -504,7 +504,7 @@ def test_status_sensor_reads_live_coordinator_status() -> None:
     assert entity.native_value is False
 
 
-def test_async_setup_entry_skips_null_optional_status_sensor() -> None:
+def test_async_setup_entry_creates_hidden_null_status_sensor() -> None:
     payload = _build_payload(boiler_device_id=None)
     payload["status_coordinator"] = _FakeCoordinator(
         {
@@ -521,8 +521,11 @@ def test_async_setup_entry_skips_null_optional_status_sensor() -> None:
 
     asyncio.run(sensor_platform.async_setup_entry(hass, entry, entities.extend))
 
-    unique_ids = {getattr(entity, "_attr_unique_id", "") for entity in entities}
-    assert "daemon-entry-1-admission_repair_code" not in unique_ids
+    [repair_code] = [entity for entity in entities
+                     if getattr(entity, "_attr_unique_id", "") == "daemon-entry-1-admission_repair_code"]
+    assert repair_code.native_value is None
+    assert repair_code._attr_entity_registry_visible_default is False
+    assert getattr(repair_code, "_attr_entity_registry_enabled_default", True) is True
 
 
 def test_async_setup_entry_creates_live_optional_status_sensor() -> None:

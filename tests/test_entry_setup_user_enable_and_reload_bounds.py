@@ -475,9 +475,7 @@ def test_user_enabled_null_optional_sensor_materializes_before_forwarding(harnes
 
     async def forward(entry, platforms):
         sensors = sparse.sensor_setup._build_status_sensors(
-            bench.runtime.coordinators.status_coordinator, (DOMAIN, f"daemon-{ENTRY}"), None,
-            lambda unique_id: entry_setup.sparse_entity_has_reloaded(
-                bench.setup.hass, ENTRY, unique_id))
+            bench.runtime.coordinators.status_coordinator, (DOMAIN, f"daemon-{ENTRY}"), None)
         created.append({sensor._attr_unique_id: sensor for sensor in sensors})
 
     bench.setup.hass.config_entries.async_forward_entry_setups = AsyncMock(side_effect=forward)

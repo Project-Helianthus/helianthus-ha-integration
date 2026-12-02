@@ -32,13 +32,11 @@ COUNTS_KEY = "_admission_cleanup_counts"
 RECONCILER_METHODS = (
     "record_cleanup_evidence",
     "_is_sparse_entity_candidate",
-    "_is_sparse_entity_live",
     "_radio_bus_key_from_unique_id",
     "cleanup_obsolete_entity_registry_entries",
     "cleanup_nonexportable_radio_registry_entries",
     "cleanup_obsolete_devices",
-    "auto_enable_sparse_entities",
-    "auto_disable_sparse_entities",
+    "record_disabled_sparse_entities",
     "run_trusted_cleanup",
 )
 
@@ -173,9 +171,9 @@ def test_reconcile_phase_builds_one_reconciler_on_the_run_records(monkeypatch, e
                                active_entry_ids={entry_id})
     coordinators = SimpleNamespace(device_coordinator=SimpleNamespace(data=device_data),
                                    status_coordinator=object())
-    identities, schedule_reload = object(), object()
+    identities = object()
 
-    result = entry_setup.reconcile_entities(hass, entry, prepared, coordinators, identities, schedule_reload)
+    result = entry_setup.reconcile_entities(hass, entry, prepared, coordinators, identities)
 
     devices = device_data or []
     domain = hass.data[DOMAIN]
@@ -186,11 +184,9 @@ def test_reconcile_phase_builds_one_reconciler_on_the_run_records(monkeypatch, e
     assert kwargs == {
         "device_registry": prepared.device_registry, "entity_registry": prepared.entity_registry,
         "coordinators": coordinators, "identities": identities, "admission": admission,
-        "sparse_reloaded_ids": set(), "sparse_seen_disabled_ids": {"sparse-a"},
-        "schedule_reload": schedule_reload,
+        "sparse_seen_disabled_ids": {"sparse-a"},
         "parse_identifier_index": entry_setup._parse_identifier_index,
     }
-    assert kwargs["sparse_reloaded_ids"] is domain["_sparse_reload_unique_ids"][entry_id]
     assert kwargs["sparse_seen_disabled_ids"] is domain["_sparse_seen_disabled_unique_ids"][entry_id]
     assert result.admission is admission
     assert result.trigger_reload_times is domain["_trigger_reload_times"][entry_id]
@@ -225,19 +221,16 @@ def _reconciler(monkeypatch, *, entry_id="entry-1", status=None, counts=None):
     identities = SimpleNamespace(
         b524_merge_targets={}, known_bus_devices=set(), known_radio_bus_keys=set(),
         known_cylinder_indexes=set(), known_fm5_mode="ABSENT")
-    reloads: list[str] = []
-    reloaded: set[str] = set()
     seen_disabled: set[str] = set()
     reconciler = EntryEntityReconciler(
         setup.hass, config_entry(entry_id),
         device_registry=harness.devices, entity_registry=harness.entities,
         coordinators=coordinators, identities=identities,
         admission={"repair_code": None},
-        sparse_reloaded_ids=reloaded, sparse_seen_disabled_ids=seen_disabled,
-        schedule_reload=reloads.append,
+        sparse_seen_disabled_ids=seen_disabled,
         parse_identifier_index=lambda token, prefix: None)
     return SimpleNamespace(reconciler=reconciler, hass=setup.hass, status=status_coordinator,
-                           reloads=reloads, reloaded=reloaded, seen_disabled=seen_disabled,
+                           seen_disabled=seen_disabled,
                            entities=harness.entities)
 
 
@@ -278,8 +271,7 @@ def test_reconciler_runs_the_trusted_cleanup_once_and_only_when_admitted(monkeyp
     bench = _reconciler(monkeypatch, status=copy.deepcopy(TRUSTED_STATUS))
     reconciler, events = bench.reconciler, []
     reconciler.cleanup_obsolete_entity_registry_entries = lambda: events.append("entities")
-    reconciler.auto_disable_sparse_entities = lambda reason: events.append(("disable", reason))
-    reconciler.auto_enable_sparse_entities = lambda reason: events.append(("enable", reason))
+    reconciler.record_disabled_sparse_entities = lambda: events.append("record-disabled")
     reconciler.cleanup_obsolete_devices = lambda reason: events.append(("devices", reason))
 
     reconciler.run_trusted_cleanup("first")
@@ -288,28 +280,24 @@ def test_reconciler_runs_the_trusted_cleanup_once_and_only_when_admitted(monkeyp
     reconciler.cleanup_allowed = True
     reconciler.run_trusted_cleanup("second")
     reconciler.run_trusted_cleanup("third")
-    assert events == ["entities", ("disable", "second"), ("enable", "second"), ("devices", "second")]
+    assert events == ["entities", "record-disabled", ("devices", "second")]
     assert reconciler.cleanup_ran is True
 
 
-def test_reconciler_spends_the_sparse_reload_in_the_run_record_it_holds(monkeypatch):
-    """The run record handed in is the one the reconciler updates; one reload per ID."""
+def test_reconciler_preserves_user_disabled_repair_code(monkeypatch):
     repair_uid = "daemon-entry-1-admission_repair_code"
-    bench = _reconciler(monkeypatch, status={"daemon": {"admission_repair_code": "code"}})
-    reconciler = bench.reconciler
-    assert reconciler.sparse_reloaded_ids is bench.reloaded
-    assert reconciler.sparse_seen_disabled_ids is bench.seen_disabled
-
-    reconciler.auto_enable_sparse_entities("status update")
-    reconciler.auto_enable_sparse_entities("status update")
-    assert bench.reloads == ["sparse status entities became live"]
-    assert bench.reloaded == {repair_uid}
-
+    bench = _reconciler(monkeypatch, status={"daemon": {"admission_repair_code": None}})
     bench.entities.add("entry-1", repair_uid)
-    bench.status.data["daemon"]["admission_repair_code"] = None
-    reconciler.auto_disable_sparse_entities("status update")
-    assert next(iter(bench.entities.entities.values())).disabled_by is None
-    assert bench.seen_disabled == set()
+    row = next(iter(bench.entities.entities.values()))
+    row.disabled_by = "user"
+
+    bench.reconciler.cleanup_obsolete_entity_registry_entries()
+    bench.reconciler.record_disabled_sparse_entities()
+
+    assert bench.entities.entities[row.entity_id] is row
+    assert row.disabled_by == "user"
+    assert bench.seen_disabled == {repair_uid}
+
 
 
 @pytest.mark.parametrize("failing", ("consumer boundaries", "platform forwarding"))
@@ -483,7 +471,7 @@ def test_setup_runs_its_phases_in_order_and_hands_each_result_on(
                                result["gateway-devices"], result["coordinators"]), {}),
         "reload-request": ((hass, "synthetic-entry"), {}),
         "reconcile": ((hass, entry, prepared, result["coordinators"],
-                       result["inventory-devices"], result["reload-request"]), {}),
+                       result["inventory-devices"]), {}),
         "listeners": ((hass, entry), {
             "prepared": prepared, "connection": connection,
             "coordinators": result["coordinators"], "identities": result["inventory-devices"],

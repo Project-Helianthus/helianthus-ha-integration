@@ -16,7 +16,6 @@ from .const import DOMAIN
 from .device_ids import build_radio_bus_key, should_remove_missing_radio_bus_key
 from .entry_devices import (
     is_stale_bus_identifier,
-    parse_optional_int,
     stale_bus_address_unique_id,
 )
 from .entry_ownership import iter_identifier_pairs
@@ -27,19 +26,6 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__package__)
 
-# The unique ID of a boiler number or text and of a system text carries the
-# key the control writes; its value is read from the field named here.
-SPARSE_BOILER_CONFIG_READ_KEYS: dict[str, str] = {
-    "maximum_heating_flow_temperature_setpoint": "maximum_heating_flow_temperature_setpoint",
-    "maximum_dhw_flow_temperature_setpoint": "maximum_dhw_flow_temperature_setpoint",
-    "heating_partial_load_power": "heating_partial_load_power",
-    "dhw_partial_load_power": "dhw_partial_load_power",
-    "installer_phone_number": "installer_phone_number",
-}
-SPARSE_SYSTEM_TEXT_READ_KEYS: dict[str, str] = {
-    "installer_name": "installer_name",
-    "installer_phone_number": "installer_phone_number",
-}
 # Suffixes of the circuit sensors the integration creates. Trusted cleanup
 # matches only these, so a circuit-sensor registry row with any other suffix
 # stays as it is.
@@ -93,31 +79,6 @@ def claim_sparse_reloads(reloaded: set[str], unique_ids: list[str]) -> list[str]
     return claimed
 
 
-def _missing_live_sparse_ids(
-    candidates: set[str],
-    reloaded: set[str],
-    entity_entries: tuple,
-    is_live: Callable[[str], bool],
-) -> list[str]:
-    """Return live status IDs without an entity that have not had a reload."""
-    existing_unique_ids = {
-        str(entity_entry.unique_id or "")
-        for entity_entry in entity_entries
-        if entity_entry.platform == DOMAIN
-    }
-    return sorted(
-        unique_id
-        for unique_id in candidates - reloaded
-        if unique_id not in existing_unique_ids and is_live(unique_id)
-    )
-
-
-def _live_keys(payload: object) -> set[str]:
-    if not isinstance(payload, dict):
-        return set()
-    return {key for key, value in payload.items() if value is not None}
-
-
 # ADR-027: build set of merged B524 slot prefixes for entity cleanup.
 # bus_key format: "g0c-i01" -> unique_id slot format: "0c-01"
 def _bus_key_to_uid_slot(bk: str) -> str:
@@ -129,13 +90,10 @@ class EntryEntityReconciler:
 
     The object holds the admission clean-up state of the entry (the shared
     consecutive-observation counts, whether the trusted clean-up is admitted
-    and whether it has run) and the sparse run record (the sparse unique IDs
-    that have had their reload and those seen disabled in this Home Assistant
-    run). Entry setup creates one per setup and calls it from its listeners
-    and after platform forwarding. It never writes the enabled state of an
-    entity. The coordinators and the inventory of the
-    first refresh are read through the objects handed in, so every check sees
-    the latest coordinator data.
+    and whether it has run) and the record of sparse unique IDs seen disabled
+    in this Home Assistant run). Entry setup calls it from listeners and
+    after platform forwarding. Each check reads current data from the
+    coordinators it received.
     """
 
     def __init__(
@@ -148,9 +106,7 @@ class EntryEntityReconciler:
         coordinators: DomainCoordinators,
         identities: DeviceIdentities,
         admission: dict,
-        sparse_reloaded_ids: set[str],
         sparse_seen_disabled_ids: set[str],
-        schedule_reload: Callable[[str], None],
         parse_identifier_index: Callable[[str, str], int | None],
     ) -> None:
         from homeassistant.helpers import device_registry as dr
@@ -164,9 +120,7 @@ class EntryEntityReconciler:
         self._coordinators = coordinators
         self._identities = identities
         self._admission = admission
-        self._schedule_reload = schedule_reload
         self._parse_identifier_index = parse_identifier_index
-        self.sparse_reloaded_ids = sparse_reloaded_ids
         self.sparse_seen_disabled_ids = sparse_seen_disabled_ids
         self.cleanup_counts = hass.data.setdefault(DOMAIN, {}).setdefault(
             "_admission_cleanup_counts", {}
@@ -268,96 +222,6 @@ class EntryEntityReconciler:
     def _current_fm5_mode(self) -> str:
         return str(self._current_fm5_payload().get("fm5_semantic_mode") or "ABSENT").strip().upper()
 
-    def _current_radio_slots_with_live_values(self) -> dict[tuple[int, int], set[str]]:
-        radio_coordinator = self._coordinators.radio_coordinator
-        payload = radio_coordinator.data if radio_coordinator else None
-        if not isinstance(payload, dict):
-            return {}
-        out: dict[tuple[int, int], set[str]] = {}
-        for radio in payload.get("radio_devices", []) or []:
-            if not isinstance(radio, dict):
-                continue
-            group = parse_optional_int(radio.get("group"))
-            instance = parse_optional_int(radio.get("instance"))
-            if group is None or instance is None:
-                continue
-            out[(group, instance)] = {key for key, value in radio.items() if value is not None}
-        return out
-
-    def _current_solar_live_keys(self) -> set[str]:
-        solar_payload = self._current_fm5_payload().get("solar")
-        if not isinstance(solar_payload, dict):
-            return set()
-        return {key for key, value in solar_payload.items() if value is not None}
-
-    def _current_cylinder_live_keys(self) -> dict[int, set[str]]:
-        out: dict[int, set[str]] = {}
-        for cylinder in self._current_fm5_payload().get("cylinders", []) or []:
-            if not isinstance(cylinder, dict):
-                continue
-            index = parse_optional_int(cylinder.get("index"))
-            if index is None or index < 0:
-                continue
-            out[index] = {key for key, value in cylinder.items() if value is not None}
-        return out
-
-    def _current_status_live_keys(self, target: str) -> set[str]:
-        status_coordinator = self._coordinators.status_coordinator
-        payload = status_coordinator.data if status_coordinator else None
-        bucket = payload.get(target) if isinstance(payload, dict) else None
-        return _live_keys(bucket)
-
-    def _current_boiler_bucket_live_keys(self, bucket_name: str) -> set[str]:
-        boiler_coordinator = self._coordinators.boiler_coordinator
-        payload = boiler_coordinator.data if boiler_coordinator else None
-        boiler_status = payload.get("boiler_status") if isinstance(payload, dict) else None
-        bucket = boiler_status.get(bucket_name) if isinstance(boiler_status, dict) else None
-        return _live_keys(bucket)
-
-    def _current_circuit_live_keys(self, bucket_name: str, index: int) -> set[str]:
-        circuit_coordinator = self._coordinators.circuit_coordinator
-        payload = circuit_coordinator.data if circuit_coordinator else None
-        if not isinstance(payload, dict):
-            return set()
-        for circuit in payload.get("circuits", []) or []:
-            if not isinstance(circuit, dict):
-                continue
-            if parse_optional_int(circuit.get("index")) != index:
-                continue
-            return _live_keys(circuit.get(bucket_name))
-        return set()
-
-    def _current_adapter_hw_live_keys(self) -> set[str]:
-        adapter_info_coordinator = self._coordinators.adapter_info_coordinator
-        payload = adapter_info_coordinator.data if adapter_info_coordinator else None
-        return _live_keys(payload)
-
-    def _current_zone_state_live_keys(self, zone_id: str) -> set[str]:
-        semantic_coordinator = self._coordinators.semantic_coordinator
-        payload = semantic_coordinator.data if semantic_coordinator else None
-        if not isinstance(payload, dict):
-            return set()
-        for zone in payload.get("zones", []) or []:
-            if not isinstance(zone, dict):
-                continue
-            if str(zone.get("id")) != zone_id:
-                continue
-            return _live_keys(zone.get("state"))
-        return set()
-
-    def _current_dhw_state_live_keys(self) -> set[str]:
-        semantic_coordinator = self._coordinators.semantic_coordinator
-        payload = semantic_coordinator.data if semantic_coordinator else None
-        dhw = payload.get("dhw") if isinstance(payload, dict) else None
-        state = dhw.get("state") if isinstance(dhw, dict) else None
-        return _live_keys(state)
-
-    def _current_system_config_live_keys(self) -> set[str]:
-        system_coordinator = self._coordinators.system_coordinator
-        payload = system_coordinator.data if system_coordinator else None
-        config = payload.get("config") if isinstance(payload, dict) else None
-        return _live_keys(config)
-
     def _is_sparse_entity_candidate(self, unique_id: str | None) -> bool:
         if not unique_id:
             return False
@@ -378,91 +242,6 @@ class EntryEntityReconciler:
             or self.zone_valve_unique_id_re.match(unique_id) is not None
             or self.system_text_unique_id_re.match(unique_id) is not None
         )
-
-    def _is_sparse_entity_live(self, unique_id: str | None) -> bool:
-        if not unique_id:
-            return False
-        if unique_id in self.status_sparse_unique_ids:
-            return "admission_repair_code" in self._current_status_live_keys("daemon")
-        if unique_id == self.dhw_demand_unique_id:
-            return "heating_demand_pct" in self._current_dhw_state_live_keys()
-
-        boiler_temp_match = self.boiler_temp_unique_id_re.match(unique_id)
-        if boiler_temp_match:
-            return boiler_temp_match.group("key") in self._current_boiler_bucket_live_keys("state")
-
-        boiler_sensor_match = self.boiler_sensor_sparse_unique_id_re.match(unique_id)
-        if boiler_sensor_match:
-            return boiler_sensor_match.group("key") in self._current_boiler_bucket_live_keys("config")
-
-        boiler_number_match = self.boiler_number_unique_id_re.match(unique_id)
-        if boiler_number_match:
-            return SPARSE_BOILER_CONFIG_READ_KEYS.get(
-                boiler_number_match.group("key"), boiler_number_match.group("key")
-            ) in self._current_boiler_bucket_live_keys("config")
-
-        boiler_text_match = self.boiler_text_unique_id_re.match(unique_id)
-        if boiler_text_match:
-            return SPARSE_BOILER_CONFIG_READ_KEYS[
-                boiler_text_match.group("key")
-            ] in self._current_boiler_bucket_live_keys("config")
-
-        circuit_sensor_match = self.circuit_sensor_unique_id_re.match(unique_id)
-        if circuit_sensor_match:
-            index = int(circuit_sensor_match.group("index"))
-            return circuit_sensor_match.group("key") in self._current_circuit_live_keys("state", index)
-
-        circuit_number_match = self.circuit_number_unique_id_re.match(unique_id)
-        if circuit_number_match:
-            index = int(circuit_number_match.group("index"))
-            return circuit_number_match.group("key") in self._current_circuit_live_keys("config", index)
-
-        adapter_hw_match = self.adapter_hw_unique_id_re.match(unique_id)
-        if adapter_hw_match:
-            return adapter_hw_match.group("key") in self._current_adapter_hw_live_keys()
-
-        zone_demand_match = self.zone_demand_unique_id_re.match(unique_id)
-        if zone_demand_match:
-            return "heating_demand_pct" in self._current_zone_state_live_keys(zone_demand_match.group("zone_id"))
-
-        zone_valve_match = self.zone_valve_unique_id_re.match(unique_id)
-        if zone_valve_match:
-            return "zone_valve_position" in self._current_zone_state_live_keys(zone_valve_match.group("zone_id"))
-
-        system_text_match = self.system_text_unique_id_re.match(unique_id)
-        if system_text_match:
-            return SPARSE_SYSTEM_TEXT_READ_KEYS[
-                system_text_match.group("key")
-            ] in self._current_system_config_live_keys()
-
-        radio_match = self.radio_sensor_unique_id_re.match(unique_id)
-        if radio_match:
-            radio_slots_with_live_values = self._current_radio_slots_with_live_values()
-            slot = (
-                int(radio_match.group("group"), 16),
-                int(radio_match.group("instance")),
-            )
-            return radio_match.group("key") in radio_slots_with_live_values.get(slot, set())
-
-        solar_match = self.solar_unique_id_re.match(unique_id)
-        if solar_match:
-            if self._current_fm5_mode() != "INTERPRETED":
-                return False
-            solar_live_keys = self._current_solar_live_keys()
-            return solar_match.group("key") in solar_live_keys
-
-        cylinder_match = self.cylinder_unique_id_re.match(unique_id)
-        if cylinder_match:
-            if self._current_fm5_mode() != "INTERPRETED":
-                return False
-            cylinder_live_keys = self._current_cylinder_live_keys()
-            index = int(cylinder_match.group("index"))
-            live_keys = cylinder_live_keys.get(index, set())
-            config_key = cylinder_match.group("config_key")
-            if config_key:
-                return config_key in live_keys
-            return "temperature_c" in live_keys
-        return False
 
     def _radio_bus_key_from_unique_id(self, unique_id: str | None) -> str | None:
         if not unique_id:
@@ -487,11 +266,6 @@ class EntryEntityReconciler:
             unique_id = str(entity_entry.unique_id or "")
             remove_entry = False
             if entity_entry.domain in {"fan", "valve", "switch"}:
-                remove_entry = True
-            elif (
-                unique_id in self.status_sparse_unique_ids - self.sparse_reloaded_ids
-                and not self._is_sparse_entity_live(unique_id)
-            ):
                 remove_entry = True
             elif stale_bus_address_unique_id(unique_id, entry_id, identities.known_bus_devices):
                 remove_entry = True
@@ -663,39 +437,8 @@ class EntryEntityReconciler:
                 reason,
             )
 
-    def auto_enable_sparse_entities(self, reason: str) -> None:
-        """Schedule the one reload that creates a live status entity without a row.
-
-        The sensor platform creates an optional status sensor only while its
-        value is present or after its reload in this run. Nothing here writes
-        the entity registry: the enabled state of an entity is never the
-        integration's decision.
-        """
-        missing_live_status_ids = _missing_live_sparse_ids(
-            self.status_sparse_unique_ids,
-            self.sparse_reloaded_ids,
-            self._entry_entities(),
-            self._is_sparse_entity_live,
-        )
-        if missing_live_status_ids:
-            # The allowance is spent when the reload is scheduled; the sensor
-            # platform then creates the entity whether or not it is null.
-            self.sparse_reloaded_ids.update(missing_live_status_ids)
-            _LOGGER.info(
-                "Helianthus scheduling reload for %d live sparse status entities for entry %s (%s)",
-                len(missing_live_status_ids),
-                self._entry_id,
-                reason,
-            )
-            self._schedule_reload("sparse status entities became live")
-
-    def auto_disable_sparse_entities(self, reason: str) -> None:
-        """Record the sparse entities that are disabled now; never disable one.
-
-        A sparse entity stays enabled whatever its value: the platforms hide
-        one whose value is absent at creation. A disabled entity is left as it
-        is and only recorded, so entry setup recognises its later enable.
-        """
+    def record_disabled_sparse_entities(self) -> None:
+        """Record disabled rows so a subsequent user enable can be recognised."""
         _record_disabled_sparse_entities(
             self._entry_entities(),
             self.sparse_seen_disabled_ids,
@@ -713,7 +456,6 @@ class EntryEntityReconciler:
             )
             return
         self.cleanup_obsolete_entity_registry_entries()
-        self.auto_disable_sparse_entities(reason)
-        self.auto_enable_sparse_entities(reason)
+        self.record_disabled_sparse_entities()
         self.cleanup_obsolete_devices(reason)
         self.cleanup_ran = True

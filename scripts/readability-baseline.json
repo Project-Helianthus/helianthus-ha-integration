@@ -111,12 +111,6 @@
     },
     {
       "path": "custom_components/helianthus/entry_entity_cleanup.py",
-      "symbol": "EntryEntityReconciler._is_sparse_entity_live",
-      "rule": "C901",
-      "count": 20
-    },
-    {
-      "path": "custom_components/helianthus/entry_entity_cleanup.py",
       "symbol": "EntryEntityReconciler.cleanup_nonexportable_radio_registry_entries",
       "rule": "C901",
       "count": 13

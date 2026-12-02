@@ -15,7 +15,8 @@
   The integration no longer disables an entity whose value is null, no longer
   enables it again when a value appears, and schedules no reload for either.
   An entity disabled by a person, or disabled by an earlier release, stays
-  disabled. Unique IDs do not change.
+  disabled. The Admission Repair Code sensor keeps its registry row across
+  null values and updates without a reload. Unique IDs do not change.
 
 - Device-scoped entities take their English names from the entity translations.
   The names shown in English stay the same. `translations/en.json` is generated
