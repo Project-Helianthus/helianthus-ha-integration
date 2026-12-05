@@ -1,4 +1,4 @@
-"""The recorded gateway EVSE read through the real shared sensor setup."""
+"""The EVSE fixture through the real shared sensor setup."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from test_semantic_snapshot_client import value
-from test_semantic_snapshot_sensors import _legacy, refresh, setup, shared
+from test_semantic_snapshot_sensors import _legacy, readable, refresh, setup, shared
 from custom_components.helianthus.evse_m2m import build_evse_device_identifier
 from custom_components.helianthus.semantic_snapshot import normalize_semantic_snapshot
 from custom_components.helianthus.semantic_snapshot_sensors import (
@@ -25,7 +25,7 @@ ALLOCATED = "evse.limit.allocated_current"
 
 
 def recorded():
-    """The one recorded asset, exactly as the gateway's GraphQL handler returned it."""
+    """Return the EVSE asset from the active fixture."""
     payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
     record, = payload["data"]["semantic_snapshot"]["assets"]
     return record
@@ -67,6 +67,24 @@ def test_recorded_fixture_decodes_with_the_shared_decoder():
                                           (record["asset_id"],))
     asset, = decoded["assets"]
     assert {f["key"]["fact_id"] for f in asset["snapshot"]["facts"]} == {CONFIGURED, ALLOCATED}
+    for section in ("requested", "dispositions"):
+        assert "evse.status.interlock" not in {
+            item["item_id"] for item in asset["projection"][section]
+        }
+
+
+@pytest.mark.parametrize("pack,version,dimension_id", [
+    ("storage", "1.1.0", "storage.dimension.interface"),
+    ("evse", "1.0.0", "evse.dimension.connector"),
+    ("infrastructure", "1.0.0", "infrastructure.dimension.circuit"),
+])
+def test_retired_interlock_facts_do_not_create_sensors(pack, version, dimension_id):
+    fact_id = f"{pack}.status.interlock"
+    record = readable(pack, version, fact_id, dimension_id, "unit.watt")
+    _fact(record, fact_id)["candidates"][0]["value"] = symbol(fact_id, "active")
+    _, _, _, entities = setup([record])
+
+    assert not shared(entities)
 
 
 def test_recorded_read_yields_the_two_limit_sensors_on_an_ev_charger_device():
@@ -121,8 +139,7 @@ def test_every_evse_status_field_has_its_pack_symbols():
         "evse.status.connection": ("connected", "disconnected"),
         "evse.status.charging": ("charging", "complete", "idle"),
         "evse.status.readiness": ("not_ready", "ready"),
-        "evse.status.fault": ("clear", "present"),
-        "evse.status.interlock": ("active", "clear")}
+        "evse.status.fault": ("clear", "present")}
 
 
 def test_evse_energy_counters_are_totals_never_increasing():

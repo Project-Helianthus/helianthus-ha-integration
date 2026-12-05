@@ -279,14 +279,6 @@
 								"source_keys": []
 							},
 							{
-								"item_id": "evse.status.interlock",
-								"kind": "fact",
-								"loss": [],
-								"outcome": "unknown",
-								"reason": "semantic.read.reason.value_unknown",
-								"source_keys": []
-							},
-							{
 								"item_id": "evse.status.readiness",
 								"kind": "fact",
 								"loss": [],
@@ -382,10 +374,6 @@
 							},
 							{
 								"item_id": "evse.status.fault",
-								"kind": "fact"
-							},
-							{
-								"item_id": "evse.status.interlock",
 								"kind": "fact"
 							},
 							{
