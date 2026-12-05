@@ -76,7 +76,6 @@ DESCRIPTORS = (
     SemanticSensorDescriptor('helianthus.pack.storage', '1.1.0', 'storage.status.alarm', 'storage.dimension.pack', '', None, None, None, False, None, None, ('clear', 'present')),
     SemanticSensorDescriptor('helianthus.pack.storage', '1.1.0', 'storage.status.protection', 'storage.dimension.pack', '', None, None, None, False, None, None, ('active', 'clear')),
     SemanticSensorDescriptor('helianthus.pack.storage', '1.1.0', 'storage.status.warning', 'storage.dimension.pack', '', None, None, None, False, None, None, ('clear', 'present')),
-    SemanticSensorDescriptor('helianthus.pack.storage', '1.1.0', 'storage.status.interlock', 'storage.dimension.interface', '', None, None, None, False, None, None, ('active', 'clear')),
     SemanticSensorDescriptor('helianthus.pack.infrastructure', '1.0.0', 'infrastructure.ac.active_power', 'infrastructure.dimension.phase', 'unit.watt', 'W', 'power', 'measurement', False, '-1e7', '1e7', ()),
     SemanticSensorDescriptor('helianthus.pack.infrastructure', '1.0.0', 'infrastructure.ac.apparent_power', 'infrastructure.dimension.phase', 'unit.volt_ampere', 'VA', 'apparent_power', 'measurement', False, '0e0', '1e7', ()),
     SemanticSensorDescriptor('helianthus.pack.infrastructure', '1.0.0', 'infrastructure.ac.current', 'infrastructure.dimension.phase', 'unit.ampere', 'A', 'current', 'measurement', False, '0e0', '1e3', ()),
@@ -94,7 +93,6 @@ DESCRIPTORS = (
     SemanticSensorDescriptor('helianthus.pack.infrastructure', '1.0.0', 'infrastructure.status.breaker', 'infrastructure.dimension.circuit', '', None, None, None, False, None, None, ('closed', 'open')),
     SemanticSensorDescriptor('helianthus.pack.infrastructure', '1.0.0', 'infrastructure.status.connection', 'infrastructure.dimension.grid_connection', '', None, None, None, False, None, None, ('connected', 'disconnected')),
     SemanticSensorDescriptor('helianthus.pack.infrastructure', '1.0.0', 'infrastructure.status.fault', 'infrastructure.dimension.site', '', None, None, None, False, None, None, ('clear', 'present')),
-    SemanticSensorDescriptor('helianthus.pack.infrastructure', '1.0.0', 'infrastructure.status.interlock', 'infrastructure.dimension.circuit', '', None, None, None, False, None, None, ('active', 'clear')),
     SemanticSensorDescriptor('helianthus.pack.infrastructure', '1.0.0', 'infrastructure.status.readiness', 'infrastructure.dimension.grid_connection', '', None, None, None, False, None, None, ('not_ready', 'ready')),
     SemanticSensorDescriptor('helianthus.pack.evse', '1.0.0', 'evse.ac.voltage', 'evse.dimension.phase', 'unit.volt', 'V', 'voltage', 'measurement', False, '0e0', '1e3', ()),
     SemanticSensorDescriptor('helianthus.pack.evse', '1.0.0', 'evse.ac.current', 'evse.dimension.phase', 'unit.ampere', 'A', 'current', 'measurement', False, '0e0', '1e3', ()),
@@ -110,7 +108,6 @@ DESCRIPTORS = (
     SemanticSensorDescriptor('helianthus.pack.evse', '1.0.0', 'evse.status.charging', 'evse.dimension.connector', '', None, None, None, False, None, None, ('charging', 'complete', 'idle')),
     SemanticSensorDescriptor('helianthus.pack.evse', '1.0.0', 'evse.status.readiness', 'evse.dimension.evse', '', None, None, None, False, None, None, ('not_ready', 'ready')),
     SemanticSensorDescriptor('helianthus.pack.evse', '1.0.0', 'evse.status.fault', 'evse.dimension.evse', '', None, None, None, False, None, None, ('clear', 'present')),
-    SemanticSensorDescriptor('helianthus.pack.evse', '1.0.0', 'evse.status.interlock', 'evse.dimension.connector', '', None, None, None, False, None, None, ('active', 'clear')),
 )
 
 
