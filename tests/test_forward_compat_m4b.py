@@ -5,7 +5,7 @@ This test pins the HA integration's no-op posture against:
 - M4B §7.3 synthetic-payload conformance (unknown ``meta.*`` keys, unknown
   ``safety_class``, unknown ``data.validity``, unknown ``error.code``,
   unknown ``DecodedField`` extra keys) — see
-  ``helianthus-docs-ebus/architecture/ebus_standard/11-m4b-semantic-lock.md``.
+  ``helianthus-docs-ebus/architecture/ebus-standard/11-m4b-semantic-lock.md``.
 - M4b2 ``meta.capabilities.responder`` shape (ENH supported, ENS supported,
   ebusd-tcp blocked with ``command_bridge_no_companion_listen``) — see
   ``helianthus-execution-plans/ebus-standard-l7-services-w16-26.implementing/
