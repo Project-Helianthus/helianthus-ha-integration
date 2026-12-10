@@ -13,7 +13,7 @@ from .coordinator_availability import _is_missing_field_error
 # does NOT read anything under the ``ebus_standard`` L7 namespace or the
 # ``meta.capabilities.responder`` subtree defined by:
 #
-# - helianthus-docs-ebus/architecture/ebus_standard/11-m4b-semantic-lock.md
+# - helianthus-docs-ebus/architecture/ebus-standard/11-m4b-semantic-lock.md
 #   (M4B semantic lock, §7.3 forward-compat consumer golden — unknown
 #   ``meta.*`` keys, unknown ``safety_class``, unknown ``data.validity``,
 #   unknown ``error.code``, unknown ``DecodedField`` extra keys MUST parse
