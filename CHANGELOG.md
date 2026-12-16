@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- PV and storage sensors remain available through setup and refresh when a
+  sibling reading is missing, malformed, or in the wrong wire unit. The
+  affected sensor resumes reporting under the same entity ID when a valid
+  reading arrives.
+
 - Setting a zone temperature outside quick veto writes only the manual zone
   setpoint. The action no longer writes the zone's effective setpoint, a value
   the regulator computes, after it. A refused second write no longer reports an

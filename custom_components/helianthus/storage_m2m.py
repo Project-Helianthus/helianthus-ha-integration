@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -78,7 +78,7 @@ class StorageM2MDescriptor:
     def key(self) -> tuple[str, str, str]: return (self.fact_id, *self.dimension)
 @dataclass(frozen=True)
 class StorageM2MFact:
-    fact_id: str; dimension: tuple[str, str]; value: Decimal | str
+    fact_id: str; dimension: tuple[str, str]; value: Decimal | str | None
     coefficient: str | None; scale: int | None; unit: str; quality: str
     availability: str; freshness: str; freshness_policy: str; origin_ref: str
     @property
@@ -134,14 +134,31 @@ def _value(value: object, kind: str, unit: str, context: str) -> tuple[Decimal |
     if item["kind"] != kind: raise StorageM2MProtocolError(f"invalid {context} kind")
     if kind == "symbol":
         symbol = _map(item.get("symbol"), {"namespace", "token", "known"}, context)
-        if symbol["namespace"] != "storage.status.operating" or symbol["known"] is not True or symbol["token"] not in {"active", "standby"}: raise StorageM2MProtocolError(f"invalid {context} symbol")
-        return _text(symbol["token"], context, 64), None, None
+        token = _text(symbol["token"], f"{context} symbol token", 64)
+        if symbol["namespace"] != "storage.status.operating" or symbol["known"] is not True or token not in {"active", "standby"}: raise StorageM2MProtocolError(f"invalid {context} symbol")
+        return token, None, None
     quantity = _map(item.get("quantity"), {"number", "unit"}, context)
     number = _map(quantity["number"], {"coefficient", "exponent10"}, context)
     coefficient, exponent = number["coefficient"], number["exponent10"]
-    if quantity["unit"] != unit or not isinstance(coefficient, str) or coefficient == "-0" or _INTEGER_RE.fullmatch(coefficient) is None or isinstance(exponent, bool) or not isinstance(exponent, int) or not -18 <= exponent <= 18: raise StorageM2MProtocolError(f"invalid {context} value")
+    if quantity["unit"] != unit:
+        raise StorageM2MProtocolError(f"invalid {context} unit")
+    if not isinstance(coefficient, str) or coefficient == "-0" or _INTEGER_RE.fullmatch(coefficient) is None or isinstance(exponent, bool) or not isinstance(exponent, int) or not -18 <= exponent <= 18: raise StorageM2MProtocolError(f"invalid {context} value")
     try: return Decimal(f"{coefficient}e{exponent}"), coefficient, exponent
     except InvalidOperation as exc: raise StorageM2MProtocolError(f"invalid {context} value") from exc
+
+
+def _candidate_value(
+    value: object, kind: str, unit: str, fact_id: str, context: str,
+) -> tuple[Decimal | str | None, str | None, int | None]:
+    try:
+        if value is None:
+            raise StorageM2MProtocolError(f"missing {context} value")
+        return _value(value, kind, unit, context)
+    except StorageM2MProtocolError as exc:
+        _LOGGER.warning("Storage reading unavailable for %s: %s", fact_id, exc)
+        return None, None, None
+
+
 def _origin(value: object, context: str) -> str:
     item = _map(value, {"origin_id", "kind", "evidence"}, context, {"source_id", "source_epoch_id", "binding_id"})
     if item["kind"] != "native_observation" or not isinstance(item["evidence"], list) or not item["evidence"]: raise StorageM2MProtocolError(f"invalid {context}")
@@ -157,7 +174,12 @@ def _candidate(raw: object, index: int, expected_asset_ref: str, source_identity
         raise StorageM2MProtocolError(f"invalid {context} dimension")
     mapping = _FACTS.get(semantic_key[0])
     if not isinstance(envelope["candidates"], list) or len(envelope["candidates"]) != 1 or envelope["conflicts"] != []: raise StorageM2MProtocolError(f"invalid {context}")
-    candidate = _map(envelope["candidates"][0], {"candidate_id", "key", "value", "quality", "times", "freshness_policy", "origin", "evidence", "revision"}, context, {"binding_id", "source_epoch_id", "driver_generation", "causal", "derivation"})
+    candidate = _map(
+        envelope["candidates"][0],
+        {"candidate_id", "key", "quality", "times", "freshness_policy", "origin", "evidence", "revision"},
+        context,
+        {"value", "binding_id", "source_epoch_id", "driver_generation", "causal", "derivation"},
+    )
     candidate_id = _text(candidate["candidate_id"], context, 255)
     if _key(candidate["key"], context) != semantic_key or not isinstance(candidate["evidence"], list) or not candidate["evidence"]: raise StorageM2MProtocolError(f"invalid {context}")
     origin_data = _map(candidate["origin"], {"origin_id", "kind", "evidence"}, f"{context} provenance", {"source_id", "source_epoch_id", "binding_id"})
@@ -177,8 +199,10 @@ def _candidate(raw: object, index: int, expected_asset_ref: str, source_identity
     if candidate_availability not in {"available", "degraded", "unavailable", "withdrawn"} or candidate_freshness not in {"fresh", "stale", "expired", "unknown"}: raise StorageM2MProtocolError(f"invalid {context} quality lifecycle")
     freshness_policy = _map(candidate["freshness_policy"], {"policy_id", "version", "fresh_for_ns", "retain_for_ns", "max_wall_uncertainty_ns"}, context)
     if freshness_policy["policy_id"] != "policy:gateway-storage-native-receipt" or freshness_policy["version"] != "1.0.0" or not isinstance(quality["reasons"], list): raise StorageM2MProtocolError(f"invalid {context} policy")
-    parsed, coefficient, scale = _value(candidate["value"], kind, semantic_unit, context)
     if quality["qualification"] != "qualified" or quality["promotion"] != "promoted" or quality["validity"] != "good": return None, candidate_id, semantic_key, revision
+    parsed, coefficient, scale = _candidate_value(
+        candidate.get("value"), kind, semantic_unit, fact_id, context
+    )
     return StorageM2MFact(fact_id, ("pack", expected_asset_ref), parsed, coefficient, scale, unit, "GOOD", "PENDING", "PENDING", "policy:gateway-storage-native-receipt", origin), candidate_id, semantic_key, revision
 
 def _error(payload: Mapping[str, Any]) -> None:
@@ -305,7 +329,17 @@ def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> StorageM2
         freshness, availability = states[cid]
         if availability in {"degraded", "withdrawn"}: continue
         published.add(semantic_key)
-        facts.append(StorageM2MFact(fact.fact_id, fact.dimension, fact.value, fact.coefficient, fact.scale, fact.unit, fact.quality, "AVAILABLE" if availability == "available" else "UNAVAILABLE", freshness.upper(), fact.freshness_policy, fact.origin_ref))
+        facts.append(
+            replace(
+                fact,
+                availability=(
+                    "AVAILABLE"
+                    if availability == "available" and fact.value is not None
+                    else "UNAVAILABLE"
+                ),
+                freshness=freshness.upper(),
+            )
+        )
     if len({fact.key for fact in facts}) != len(facts): raise StorageM2MProtocolError("duplicate mapped fact")
     _projection(current["projection"], snapshot_id, revisions, expected_asset_ref, published)
     return StorageM2MSnapshot(expected_asset_ref, snapshot_id, revisions, digest, tuple(facts))
