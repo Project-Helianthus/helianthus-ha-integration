@@ -201,22 +201,40 @@ def test_unknown_or_unavailable_total_never_becomes_zero(freshness, availability
 
 
 @pytest.mark.parametrize("fact_index", [0, 1], ids=["energy", "power"])
-@pytest.mark.parametrize("missing", ["absent", "null", "unknown", "unknown-freshness"])
-def test_invalid_value_fails_closed_preserving_last_accepted_fields(fact_index, missing):
+@pytest.mark.parametrize("missing", ["absent", "null", "unknown"])
+def test_invalid_value_only_makes_the_affected_entity_unavailable(fact_index, missing):
+    consumer = _PVConsumer()
+    consumer.update(_pv_payload())
+    descriptors = consumer.coordinator.data.descriptors
+    identities = consumer.identities()
+    payload = _pv_payload(power="0", energy="0")
+    candidate = payload["data"]["semantic_pv_current"]["snapshot"]["facts"][fact_index]["candidates"][0]
+    if missing == "absent":
+        del candidate["value"]
+    else:
+        candidate["value"] = None if missing == "null" else {"kind": "unknown"}
+    consumer.update(payload)
+
+    assert consumer.coordinator.data.source_available is True
+    assert consumer.coordinator.data.error is None
+    target, peer = ((ENERGY, POWER), (POWER, ENERGY))[fact_index]
+    assert consumer.entities[target].available is False
+    assert consumer.entities[target].native_value is None
+    assert consumer.entities[peer].available is True
+    assert consumer.entities[peer].native_value == Decimal(0)
+    assert consumer.coordinator.data.descriptors == descriptors
+    assert consumer.identities() == identities
+    assert len(consumer.persisted) == 1
+
+
+@pytest.mark.parametrize("fact_index", [0, 1], ids=["energy", "power"])
+def test_invalid_evaluation_fails_closed_preserving_last_accepted_fields(fact_index):
     consumer = _PVConsumer()
     consumer.update(_pv_payload())
     previous = consumer.coordinator.data
     identities = consumer.identities()
     payload = _pv_payload(power="0")
-    candidate = payload["data"]["semantic_pv_current"]["snapshot"]["facts"][fact_index]["candidates"][0]
-    if missing == "absent":
-        del candidate["value"]
-    elif missing == "unknown-freshness":
-        # The public evaluation accepts fresh/stale/expired only. Unknown
-        # evaluation freshness must fail admission, retaining accepted values.
-        payload["data"]["semantic_pv_current"]["evaluation"]["facts"][fact_index]["freshness"] = "unknown"
-    else:
-        candidate["value"] = None if missing == "null" else {"kind": "unknown"}
+    payload["data"]["semantic_pv_current"]["evaluation"]["facts"][fact_index]["freshness"] = "unknown"
     consumer.update(payload)
 
     assert consumer.coordinator.data.source_available is False

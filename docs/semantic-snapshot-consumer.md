@@ -16,6 +16,13 @@ or native semantics.
 | Initial shared-path rollout | Read-only PV, Storage, Infrastructure and EVSE sensors are created from the shared snapshot through a static descriptor table. They attach to the entry-owned coordinator through a deferred hook, are created only after a first admitted reading, and are enabled only for entries that configure `semantic_asset_ids`; an absent selection creates nothing. A fact already exposed by the existing PV, Storage or EVSE consumer creates no entity here only for the one asset that consumer is bound to; every other selected asset gets full descriptor coverage. Focused acceptance covers the sensors; the production gateway answers unavailable until its provider wiring lands. |
 | Full INT-15 | All-five-pack decoding, coherent refresh, recovery and integration acceptance remain pending; persistent identity is implemented for the three sensor packs. Existing pack tests are not shared-snapshot runtime parity evidence. |
 
+In the existing PV and Storage projections, a qualified fact whose candidate value
+is missing, malformed, or in a different wire unit produces an unavailable sensor.
+A warning identifies the fact and the reason. The sensor retains its identity and
+display metadata and resumes reporting when a valid value arrives. Valid sibling
+facts in the same response remain available. Snapshot, candidate identity, and
+projection accounting must still validate before any readings are published.
+
 The new path uses only ordinary `semanticSnapshot(assetIds: [ID!]!)`. It must
 not fall back to MCP, machine-to-machine pack roots, legacy eBUS tools, native
 probes or native decoding when this root is absent, fails or withholds data. A
