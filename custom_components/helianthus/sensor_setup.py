@@ -45,7 +45,7 @@ from .sensor_values import (
 )
 
 if TYPE_CHECKING:
-    from .entry_runtime import HelianthusConfigEntry
+    from .entry_runtime import HelianthusConfigEntry, HelianthusRuntime
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -105,7 +105,7 @@ async def async_setup_entry(
         if coordinator is not None:
             sensors.extend(_build_descriptor_sensors(
                 coordinator, entity_class, entry_id, device_for,
-                async_add_entities, data.listeners.unsub_listeners))
+                async_add_entities, data))
     sensors.extend(_build_adapter_info_sensors(
         data.coordinators.adapter_info_coordinator, entry_id, adapter_device_id))
 
@@ -680,29 +680,37 @@ def _build_energy_sensors(
 
 def _build_descriptor_sensors(
     coordinator, entity_class, entry_id: str, device_for,
-    async_add_entities, unsub_listeners: list,
+    async_add_entities, data: HelianthusRuntime,
 ) -> list[SensorEntity]:
     """Return one entity per known descriptor and add later descriptors on update.
 
     Every entity, including those the listener adds later, reports the device
     that ``device_for`` derives from its own descriptor. The listener adds only
     descriptor keys not seen before, in one call per update, and its
-    unsubscribe callback is appended to ``unsub_listeners``.
+    unsubscribe callback is appended to the runtime's listener list.
+
+    When the shared graph already created the entity of a unique ID, that
+    entity stays the only one and follows the descriptor's reading.
     """
     descriptors = tuple(getattr(coordinator.data, "descriptors", ()) or ())
     known_descriptor_keys = {descriptor.key for descriptor in descriptors}
 
     def _entities(new_descriptors) -> list[SensorEntity]:
-        return [
-            entity_class(
+        shared = getattr(data.semantic_snapshot_coordinator, "sensors", {})
+        entities = []
+        for descriptor in new_descriptors:
+            entity = entity_class(
                 coordinator=coordinator,
                 entry_id=entry_id,
                 asset_ref=coordinator.asset_ref,
                 descriptor=descriptor,
                 device=device_for(entry_id, coordinator.asset_ref, descriptor),
             )
-            for descriptor in new_descriptors
-        ]
+            if descriptor.unique_id in shared:
+                shared[descriptor.unique_id].follow(entity)
+            else:
+                entities.append(entity)
+        return entities
 
     def _add_discovered_entities() -> None:
         current = coordinator.data
@@ -714,10 +722,12 @@ def _build_descriptor_sensors(
         if not new_descriptors:
             return
         known_descriptor_keys.update(descriptor.key for descriptor in new_descriptors)
-        async_add_entities(_entities(new_descriptors))
+        entities = _entities(new_descriptors)
+        if entities:
+            async_add_entities(entities)
 
     sensors = _entities(descriptors)
-    unsub_listeners.append(coordinator.async_add_listener(_add_discovered_entities))
+    data.listeners.unsub_listeners.append(coordinator.async_add_listener(_add_discovered_entities))
     return sensors
 
 

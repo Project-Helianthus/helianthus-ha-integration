@@ -288,7 +288,9 @@ The PV and Storage M2M entities use the same identity rule. The EVSE M2M
 entities keep `build_evse_unique_id`, because their reply names no resource.
 A fact that an M2M consumer shows for its bound asset is skipped on the shared
 path only for that asset and pack. Every other asset, including further
-inverters, batteries and meters, gets all its entities.
+inverters, batteries and meters, gets all its entities. An element that both
+paths find has one entity, and the M2M descriptor decides its value; see
+[Entity identity](semantic-graph-consumer.md#entity-identity).
 
 ### Devices
 

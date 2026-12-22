@@ -32,7 +32,7 @@ does not define persistence or continuity behavior.
 
 The key's typed `value` uses the normalized shared GraphQL shape: `kind: text`,
 nonempty `text`, and explicit null `quantity`, `boolean`, `symbol`, `symbols`,
-`time`. All members are required, including inactive arms. Read-only mappings and
+`time`, `records`. All members are required, including inactive arms. Read-only mappings and
 tuple dimensions from the shared normalizer are supported. Multiple dimensions,
 unknown members, missing members, coercions and different pack versions reject.
 
@@ -53,7 +53,8 @@ Inventory may also reserve unrelated shared keys with other dimension counts or
 typed arms. Their complete normalized identity envelopes are retained for
 comparison; their values do not supply candidate equivalence. Each dimension ID
 must be nonempty and unique within its key. Exactly the named typed arm is
-non-null; all inactive arms are required and null. Active text is a string,
+non-null; all inactive arms are required and null. The `records` arm is always
+null, because the typed read does not select it. Active text is a string,
 including empty text where the shared pack permits it; this does not relax
 nonempty candidate text, identity fields, symbol namespaces or units. Boolean
 is a bool (not an integer), and quantity is exactly `{number, unit}` with

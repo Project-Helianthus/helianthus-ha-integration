@@ -44,6 +44,9 @@ entry ID and the resource ID. The model comes from the resource kind.
 - `via_device` is the equipment that contains this equipment in the
   equipment-composition lens. Only a qualified, coherent `contains` relation
   counts. Equipment without exactly one such parent has no `via_device`.
+- When a later update gives a device a parent or another parent, the device
+  registry gets the new parent and the existing entities report it, without a
+  reload.
 - Equipment without a reading is still registered, so that its children can
   refer to it.
 - A component whose equipment is not in the lens result gets no entity.
@@ -62,6 +65,13 @@ The pack version, the observing asset, the source, the value and the display
 name are not part of the identity. Two sources that report the same element of
 the same resource share one entity. A new pack version keeps the entity. A
 replaced resource has a new resource ID and gets new entities.
+
+The PV and storage M2M consumers use the same identity, so an element has one
+entity even when both paths find it. When the M2M consumer has a descriptor of
+the element, that consumer decides the value, the unit, the device class and
+the state class. Otherwise the graph decides them. If the graph created the
+entity first, the entity changes to the M2M reading when the descriptor
+appears. The order of discovery and a restart do not change the result.
 
 The integration does not change old registry entries. An entity that an earlier
 release created under another unique ID stays in the registry as unavailable

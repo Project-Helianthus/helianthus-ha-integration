@@ -46,6 +46,8 @@ class SemanticSnapshotCoordinator:
         self._capabilities = capabilities
         self._absence_warned = False
         self.data: SemanticRead | None = None
+        # The shared sensors that discovery created, by unique ID.
+        self.sensors: Mapping[str, Any] = {}
         self.last_update_success = False
         self.last_exception = None
         self.supported: bool | None = None

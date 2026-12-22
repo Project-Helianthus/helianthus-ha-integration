@@ -13,6 +13,7 @@ from homeassistant.components.sensor import SensorEntity
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .asset_device import AssetDevice
 from .graph_read import CatalogFact, CatalogMetadata, FactIdentity, GraphReadError, LensResult, ResourceEntry
 from .ha_class_map import element_presentation, presentation_for
 from .resource_identity import resource_entity_unique_id
@@ -336,6 +337,32 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
         self._attr_native_unit_of_measurement = descriptor.display_unit
         self._attr_device_class = descriptor.device_class
         self._attr_state_class = descriptor.state_class
+        self._consumer = None
+        self._added = False
+
+    def follow(self, consumer):
+        """Show the reading of the single-asset consumer entity with this unique ID.
+
+        A consumer descriptor always decides the value of its element, whether
+        it appears before this sensor or after it. ``consumer`` itself is not
+        added to Home Assistant.
+        """
+        self._consumer = consumer
+        self._attr_native_unit_of_measurement = getattr(consumer, "_attr_native_unit_of_measurement", None)
+        self._attr_device_class = getattr(consumer, "_attr_device_class", None)
+        self._attr_state_class = getattr(consumer, "_attr_state_class", None)
+        if self._added:
+            self._listen_to_consumer()
+            self.async_write_ha_state()
+
+    def _listen_to_consumer(self):
+        self.async_on_remove(self._consumer.coordinator.async_add_listener(self.async_write_ha_state))
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self._added = True
+        if self._consumer is not None:
+            self._listen_to_consumer()
 
     @property
     def device_info(self):
@@ -360,15 +387,21 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
 
     @property
     def available(self):
+        if self._consumer is not None:
+            return self._consumer.available
         return self._reading() is not None
 
     @property
     def native_value(self):
+        if self._consumer is not None:
+            return self._consumer.native_value
         return self._reading()
 
     @property
     def extra_state_attributes(self):
         """Report why the served cut has no detail for the resource's home asset."""
+        if self._consumer is not None:
+            return self._consumer.extra_state_attributes
         read = self.coordinator.data
         if read is None:
             return {}
@@ -386,8 +419,9 @@ class _Discovery:
         self._data = data
         self._entry_id = entry_id
         self._coordinator = coordinator
-        self._known: set[str] = set()
-        self._devices: set[tuple[str, str]] = set()
+        self._known: dict[str, SemanticSnapshotSensor] = {}
+        coordinator.sensors = self._known
+        self._devices: dict[tuple[str, str], AssetDevice] = {}
         self._withheld: set[str] = set()
 
     def sensors(self) -> list[SemanticSnapshotSensor]:
@@ -406,14 +440,16 @@ class _Discovery:
         return found
 
     def _register_devices(self, composition: LensResult) -> None:
-        """Register every equipment, so a parent without entities still exists."""
+        """Register every new or changed equipment, also a parent without entities."""
         registry = None
         for device in equipment_devices(self._entry_id, composition):
-            if device.identifier in self._devices:
+            if self._devices.get(device.identifier) == device:
                 continue
             registry = registry or dr.async_get(self._coordinator.hass)
             registry.async_get_or_create(config_entry_id=self._entry_id, **device.device_info())
-            self._devices.add(device.identifier)
+            self._devices[device.identifier] = device
+        for sensor in self._known.values():
+            sensor._device = self._devices.get(sensor._device.identifier, sensor._device)
 
     def _sensor(self, read, resources, observer, key) -> SemanticSnapshotSensor | None:
         descriptor = descriptor_for(key, read.catalog)
@@ -439,7 +475,7 @@ class _Discovery:
             unique_id=unique_id, component=component)
         if not sensor.available:
             return None
-        self._known.add(unique_id)
+        self._known[unique_id] = sensor
         return sensor
 
 

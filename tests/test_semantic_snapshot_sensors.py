@@ -13,6 +13,7 @@ from runtime_fixtures import entry_runtime
 from test_sensor import _FakeCoordinator, _FakeEntry, _FakeHass, sensor_platform
 from test_semantic_snapshot_client import asset, value, digest, point
 from homeassistant.helpers import device_registry
+from custom_components.helianthus import pv_m2m, storage_m2m
 from custom_components.helianthus.semantic_snapshot_coordinator import SemanticSnapshotCoordinator
 from custom_components.helianthus.resource_identity import (
     resource_device_identifier, resource_entity_unique_id,
@@ -753,3 +754,154 @@ def test_a_value_of_a_lower_source_never_replaces_the_withheld_home_value():
     client.payload["semantic_snapshot"]["assets"][0]["evaluation"]["facts"][0]["freshness"] = "stale"
     refresh(coordinator)
     assert not sensor.available and sensor.native_value is None
+
+
+class _Consumer:
+    """A single-asset consumer bound to another asset than the one that the graph reads first."""
+
+    asset_ref = "asset:bound"
+    last_update_success = True
+
+    def __init__(self, data):
+        self.data, self.listeners = data, []
+
+    def async_add_listener(self, listener):
+        self.listeners.append(listener)
+        return lambda: self.listeners.remove(listener)
+
+    def publish(self, data):
+        self.data = data
+        for listener in tuple(self.listeners):
+            listener()
+
+
+def _storage_data(value, freshness="FRESH"):
+    fact = storage_m2m.StorageM2MFact(
+        "storage.capacity.discharge", ("pack", "resource:pack"), value, None, None, "Ah", "GOOD",
+        "AVAILABLE", freshness, "policy:synthetic", "origin:synthetic")
+    descriptor = storage_m2m.StorageM2MDescriptor(
+        fact.fact_id, fact.dimension,
+        storage_m2m.build_storage_unique_id("entry-1", fact.fact_id, fact.dimension))
+    return storage_m2m.StorageM2MCoordinatorData((descriptor,), {fact.key: fact}, True, None)
+
+
+def _pv_data(value, freshness="FRESH"):
+    fact = pv_m2m.PVM2MFact(
+        "pv.energy.active_export_total", ("scope", "total"), "resource:system",
+        ("pv.energy.generated", "pv.dimension.system", "resource:system"), value, None, None, "Wh", "GOOD",
+        "AVAILABLE", freshness, "pv.accumulator.v1", "origin:synthetic")
+    descriptor = pv_m2m.PVM2MDescriptor(
+        fact.fact_id, fact.dimension, fact.resource_id, "resource:inverter",
+        pv_m2m.build_pv_unique_id("entry-1", fact))
+    return pv_m2m.PVM2MCoordinatorData((descriptor,), {fact.key: fact}, True, None)
+
+
+# runtime key, consumer data, its empty data, the shared record of the same element
+SHARED_WITH_CONSUMER = {
+    "storage": ("storage_m2m_coordinator", _storage_data,
+                storage_m2m.StorageM2MCoordinatorData((), {}, True, None),
+                ("storage", "1.1.0", "storage.capacity.discharge", "storage.dimension.pack", "unit.ampere_hour"),
+                "resource:pack"),
+    "pv": ("pv_m2m_coordinator", _pv_data, pv_m2m.PVM2MCoordinatorData((), {}, True, None),
+           ("pv", "1.0.0", "pv.energy.generated", "pv.dimension.system", "unit.joule"), "resource:system"),
+}
+
+
+def _shown(entity):
+    return (entity._attr_unique_id, entity.available, entity.native_value, entity.extra_state_attributes,
+            *(getattr(entity, name, None) for name in (
+                "_attr_native_unit_of_measurement", "_attr_device_class", "_attr_state_class")))
+
+
+@pytest.mark.parametrize("family", list(SHARED_WITH_CONSUMER))
+def test_the_discovery_order_and_a_restart_never_change_the_one_entity_of_an_element(family):
+    """The graph reads 36 in the wire unit; the consumer reads 7. The consumer always decides."""
+    key, data, empty, row, resource = SHARED_WITH_CONSUMER[family]
+    record = _as_asset(readable(*row, number="36", exponent=0), "asset:observer", resource=resource)
+
+    graph_first = _Consumer(empty)
+    _, _, _, entities = setup([record], {key: graph_first})
+    first, = entities_of_elements(entities)
+    assert isinstance(first, SemanticSnapshotSensor) and first.available
+    assert first.native_value != Decimal(7)
+    graph_first.publish(data(Decimal(7)))
+    assert entities_of_elements(entities) == [first]
+
+    consumer_first = _Consumer(empty)
+    withheld = deepcopy(record)
+    withheld["evaluation"]["facts"][0].update(freshness="stale")
+    client, coordinator, _, entities = setup([withheld], {key: consumer_first})
+    consumer_first.publish(data(Decimal(7)))
+    client.payload = {"semantic_snapshot": {"assets": [record]}}
+    refresh(coordinator)
+    second, = entities_of_elements(entities)
+
+    restarted = _Consumer(data(Decimal(7)))
+    after_restart, = entities_of_elements(setup([record], {key: restarted})[3])
+
+    assert first.native_value == Decimal(7)
+    assert _shown(first) == _shown(second) == _shown(after_restart)
+    # A stale reading of the consumer is never replaced by the reading of the graph.
+    for consumer in (graph_first, consumer_first, restarted):
+        consumer.publish(data(Decimal(7), "STALE"))
+    assert not first.available and first.native_value is None
+    assert _shown(first) == _shown(second) == _shown(after_restart)
+
+
+def entities_of_elements(entities):
+    return [e for e in entities if isinstance(e, (
+        SemanticSnapshotSensor, sensor_platform.HelianthusPVM2MSensor, sensor_platform.HelianthusStorageM2MSensor))]
+
+
+@pytest.mark.parametrize("added_first", [True, False])
+def test_a_shared_entity_writes_its_state_when_the_deciding_consumer_updates(monkeypatch, added_first):
+    async def added(self):
+        return None
+
+    base = SemanticSnapshotSensor.__mro__[1]
+    monkeypatch.setattr(base, "async_added_to_hass", added, raising=False)
+    key, data, empty, row, resource = SHARED_WITH_CONSUMER["storage"]
+    consumer = _Consumer(empty)
+    record = _as_asset(readable(*row), "asset:observer", resource=resource)
+    sensor, = shared(setup([record], {key: consumer})[3])
+    written, removers = [], []
+    monkeypatch.setattr(sensor, "async_write_ha_state", lambda: written.append(sensor.native_value), raising=False)
+    monkeypatch.setattr(sensor, "async_on_remove", removers.append, raising=False)
+    if added_first:
+        asyncio.run(sensor.async_added_to_hass())
+        consumer.publish(data(Decimal(7)))
+        assert written == [Decimal(7)]
+    else:
+        # An entity that Home Assistant has not added must not write a state.
+        consumer.publish(data(Decimal(7)))
+        assert written == [] and removers == []
+        asyncio.run(sensor.async_added_to_hass())
+    written.clear()
+    consumer.publish(data(Decimal(8)))
+    assert written == [Decimal(8)]
+    remove, = removers
+    remove()
+    consumer.publish(data(Decimal(9)))
+    assert written == [Decimal(8)]
+
+
+def test_a_parent_that_arrives_or_changes_later_reaches_the_registry_and_the_entity():
+    pack = _as_asset(readable(*STORAGE_SOC, number="125", exponent=-3), "asset:battery")
+    device_registry.async_get(None).created.clear()
+    client, coordinator, _, entities = setup([pack])
+    sensor, = shared(entities)
+    battery = resource_device_identifier("entry-1", "resource:battery")
+    assert "via_device" not in sensor.device_info
+    for name in ("resource:bank", "resource:other-bank"):
+        created = device_registry.async_get(None).created
+        created.clear()
+        client.graph = {"parents": {"resource:battery": (name, "resource.battery", "asset:battery")}}
+        refresh(coordinator)
+        assert coordinator.last_update_success, coordinator.last_exception
+        bank = resource_device_identifier("entry-1", name)
+        assert [(row["identifiers"], row.get("via_device")) for row in created] == [({bank}, None), ({battery}, bank)]
+        assert sensor.device_info["identifiers"] == {battery}
+        assert sensor.device_info["via_device"] == bank
+        refresh(coordinator)
+        assert len(created) == 2
+    assert shared(entities) == [sensor]

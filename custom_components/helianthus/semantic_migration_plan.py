@@ -64,9 +64,9 @@ def _key(value):
         raise ValueError("expected exactly one dimension")
     dim = _fields(dims[0], "id value")
     _text(dim["id"])
-    typed = _fields(dim["value"], "kind quantity boolean text symbol symbols time")
+    typed = _fields(dim["value"], "kind quantity boolean text symbol symbols time records")
     if (typed["kind"] != "text"
-            or any(typed[arm] is not None for arm in ("quantity", "boolean", "symbol", "symbols", "time"))):
+            or any(typed[arm] is not None for arm in ("quantity", "boolean", "symbol", "symbols", "time", "records"))):
         raise ValueError("expected text dimension")
     _text(typed["text"])
     return key
@@ -101,10 +101,11 @@ def _integer_string(value, low, high):
 
 
 def _reservation_value(typed):
-    typed = _fields(typed, "kind quantity boolean text symbol symbols time")
+    typed = _fields(typed, "kind quantity boolean text symbol symbols time records")
     arms = ("quantity", "boolean", "text", "symbol", "symbols", "time")
     kind = typed["kind"]
-    if kind not in arms or [arm for arm in arms if typed[arm] is not None] != [kind]:
+    if (kind not in arms or typed["records"] is not None
+            or [arm for arm in arms if typed[arm] is not None] != [kind]):
         raise ValueError("invalid reservation typed value")
     value = typed[kind]
     if kind == "text":
