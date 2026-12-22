@@ -14,12 +14,13 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .asset_device import AssetDevice
+from .graph_governed import join_device
 from .graph_read import (
     CatalogBound, CatalogFact, CatalogFieldDeclaration, CatalogMetadata, CatalogSymbol, CatalogUnit,
     CatalogVocabulary, FactIdentity, GraphReadError, LensResult, ResourceEntry,
 )
 from .ha_class_map import element_presentation, presentation_for, visible_by_default
-from .resource_identity import element_key, resource_entity_unique_id
+from .resource_identity import element_key, resource_device_identifier, resource_entity_unique_id
 from .semantic_equipment_devices import bind_equipment_device, equipment_devices
 from .sensor_descriptors import element_label, element_translation
 from .unit_conversion import UnitConversion, to_display
@@ -382,10 +383,8 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
             self._attr_name = element_label(descriptor.fact_id, component)
         else:
             self._attr_translation_key, self._attr_translation_placeholders = translation
-        self._attr_native_unit_of_measurement = descriptor.display_unit
-        self._attr_device_class = descriptor.device_class
-        self._attr_state_class = descriptor.state_class
         self._consumer = None
+        self.describe(descriptor)
         self._added = False
         # False for an element that an M2M entity shows: this sensor then only
         # gives that entity the graph's admission and device.
@@ -394,6 +393,21 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
         # created hidden. It is always created enabled.
         self._attr_entity_registry_visible_default = (
             visible_by_default(descriptor.fact_id, descriptor.planes) and self._reading() is not None)
+
+    def describe(self, descriptor):
+        """Validate and present by the current declaration; the identity and name stay."""
+        self.descriptor = descriptor
+        if self._consumer is None:
+            self._attr_native_unit_of_measurement = descriptor.display_unit
+            self._attr_device_class = descriptor.device_class
+            self._attr_state_class = descriptor.state_class
+
+    def use_device(self, device, entry_id):
+        """Report the current device, and move an added entity whose owner changed."""
+        moved = device.identifier != self._device.identifier
+        self._device = device
+        if moved and self._added:
+            join_device(self, entry_id)
 
     def follow(self, consumer):
         """Show the reading of the single-asset consumer entity with this unique ID.
@@ -508,6 +522,10 @@ class _Discovery:
         self._known: dict[str, SemanticSnapshotSensor] = {}
         coordinator.sensors = self._known
         self._devices: dict[tuple[str, str], AssetDevice] = {}
+        # Devices whose lack of a parent the registry already reflects.
+        self._unlinked: set[tuple[str, str]] = set()
+        # Unique ID -> resource ID that the sensor describes.
+        self._subjects: dict[str, str] = {}
         self._withheld: set[str] = set()
 
     def sensors(self) -> list[SemanticSnapshotSensor]:
@@ -515,8 +533,9 @@ class _Discovery:
         if coordinator.supported is not True or not coordinator.last_update_success:
             return []
         read = coordinator.data
-        self._register_devices(read.composition)
+        equipment = self._register_devices(read.composition)
         resources = {entry.resource_id: entry for entry in read.listing.resources}
+        self._update_known(read, resources, equipment)
         found = []
         for asset in read.assets:
             for fact in () if asset["snapshot"] is None else asset["snapshot"]["facts"]:
@@ -525,17 +544,74 @@ class _Discovery:
                     found.append(sensor)
         return found
 
-    def _register_devices(self, composition: LensResult) -> None:
+    def _register_devices(self, composition: LensResult) -> dict[tuple[str, str], AssetDevice]:
         """Register every new or changed equipment, also a parent without entities."""
-        registry = None
-        for device in equipment_devices(self._entry_id, composition):
-            if self._devices.get(device.identifier) == device:
-                continue
-            registry = registry or dr.async_get(self._coordinator.hass)
-            registry.async_get_or_create(config_entry_id=self._entry_id, **device.device_info())
-            self._devices[device.identifier] = device
-        for sensor in self._known.values():
-            sensor._device = self._devices.get(sensor._device.identifier, sensor._device)
+        devices = {device.identifier: device for device in equipment_devices(self._entry_id, composition)}
+        for device in devices.values():
+            self._register(device, composition)
+        return devices
+
+    def _register(self, device: AssetDevice, composition: LensResult) -> None:
+        """Bring the registry entry of a new or changed device up to date.
+
+        A registry entry keeps its parent while a registration names none, so a
+        parent that a complete cut no longer shows is removed explicitly. A
+        partial cut does not decide that.
+        """
+        unlinked = device.via_device is None and composition.cut.completeness == "complete"
+        if self._devices.get(device.identifier) == device and (
+                not unlinked or device.identifier in self._unlinked):
+            return
+        registry = dr.async_get(self._coordinator.hass)
+        entry = registry.async_get_or_create(config_entry_id=self._entry_id, **device.device_info())
+        self._devices[device.identifier] = device
+        if not unlinked:
+            self._unlinked.discard(device.identifier)
+            return
+        self._unlinked.add(device.identifier)
+        if getattr(entry, "via_device_id", None) is not None:
+            registry.async_update_device(entry.id, via_device_id=None)
+
+    def _update_known(self, read, resources, equipment) -> None:
+        """Give the existing sensors the catalog declaration and device of this read."""
+        facts = {
+            (asset["asset_id"], element_key(fact["key"]["fact_id"], fact["key"]["dimensions"])): fact
+            for asset in read.assets if asset["snapshot"] is not None
+            for fact in asset["snapshot"]["facts"]}
+        placed = {item.resource.resource_id for item in read.composition.resources
+                  if item.resource.state == "current"}
+        on_lens = {resource_device_identifier(self._entry_id, resource_id) for resource_id in placed}
+        complete = read.composition.cut.completeness == "complete"
+        for unique_id, sensor in self._known.items():
+            fact = facts.get((sensor._asset_id, sensor._element))
+            if fact is not None:
+                # A unit that nothing declares stays the one found at discovery.
+                descriptor = descriptor_for(
+                    fact["key"], read.catalog, sensor.descriptor.unit or _served_unit(fact))
+                if descriptor is not None:
+                    sensor.describe(descriptor)
+            resource_id = self._subjects[unique_id]
+            device = self._devices.get(sensor._device.identifier, sensor._device)
+            decided = False
+            if resource_id in placed:
+                identity = FactIdentity(
+                    sensor._asset_id, resource_id, sensor._key["fact_id"], sensor._key["dimensions"])
+                try:
+                    bound, _ = bind_equipment_device(
+                        self._entry_id, identity, resources.get(resource_id), read.composition,
+                        read.catalog.resource_kinds)
+                except GraphReadError:
+                    pass  # A component without a resolved owner keeps its last device.
+                else:
+                    device = equipment.get(bound.identifier, bound)
+                    decided = True
+            if complete and device.identifier not in on_lens:
+                # A complete cut shows no parent for a device outside the lens.
+                device = replace(device, via_device=None)
+                decided = True
+            if decided and (sensor.shown or unique_id in self._m2m_entities):
+                self._register(device, read.composition)
+            sensor.use_device(device, self._entry_id)
 
     def _sensor(self, read, resources, observer, fact) -> SemanticSnapshotSensor | None:
         key = fact["key"]
@@ -565,6 +641,10 @@ class _Discovery:
             self._coordinator, subject.asset_id, key, descriptor, device,
             unique_id=unique_id, component=component)
         self._known[unique_id] = sensor
+        self._subjects[unique_id] = subject.resource_id
+        if not consumed or unique_id in self._m2m_entities:
+            # Adding an entity leaves an earlier run's parent in the registry.
+            self._register(device, read.composition)
         if not consumed:
             return sensor
         sensor.shown = False
@@ -599,12 +679,13 @@ def setup_semantic_snapshot_sensors(data, entry_id, async_add_entities, m2m_enti
             data.semantic_snapshot_sensors_setup = setup_when_ready
         return []
     discovery = _Discovery(data, entry_id, coordinator, m2m_entities)
-    initial = discovery.sensors()
 
     def add_discovered():
         entities = discovery.sensors()
         if entities:
             async_add_entities(entities)
 
+    # Subscribed before the first pass, so that every entity that pass hands to
+    # the graph hears an update only after discovery has applied it.
     data.listeners.unsub_listeners.append(coordinator.async_add_listener(add_discovered))
-    return initial
+    return discovery.sensors()

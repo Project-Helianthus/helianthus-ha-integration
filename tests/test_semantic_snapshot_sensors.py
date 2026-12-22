@@ -1080,3 +1080,379 @@ def test_reordered_qualifiers_name_the_same_reading():
         assert coordinator.last_update_success, coordinator.last_exception
         assert shared(entities) == [sensor]
         assert sensor.available and sensor.native_value == Decimal("12.5")
+
+
+class _HaDevices:
+    """A device registry that, like Home Assistant, keeps a parent while a registration names none."""
+
+    def __init__(self):
+        self.rows, self.registrations = {}, 0
+
+    def async_get_or_create(self, **device):
+        self.registrations += 1
+        identifier, = device["identifiers"]
+        row = self.rows.setdefault(identifier, SimpleNamespace(id=identifier[1], via_device_id=None))
+        if "via_device" in device:
+            row.via_device_id = device["via_device"][1]
+        return row
+
+    def async_update_device(self, device_id, *, via_device_id):
+        next(row for row in self.rows.values() if row.id == device_id).via_device_id = via_device_id
+
+    def parent_of(self, resource):
+        return self.rows[resource_device_identifier("entry-1", resource)].via_device_id
+
+
+def _ha_devices(monkeypatch):
+    registry = _HaDevices()
+    monkeypatch.setattr(device_registry, "async_get", lambda hass: registry)
+    return registry
+
+
+def _device_id(resource):
+    return resource_device_identifier("entry-1", resource)[1]
+
+
+@pytest.mark.parametrize("functions", [(), ("resource:circuit",)], ids=["equipment", "function"])
+def test_a_parent_that_leaves_a_complete_cut_is_removed_from_the_registry(monkeypatch, functions):
+    """Fields varied: the anchor class of the child, the completeness of the cut, and a restart."""
+    registry = _ha_devices(monkeypatch)
+    child, row = ("resource:circuit", GRID_FREQUENCY) if functions else ("resource:battery", STORAGE_SOC)
+    record = _as_asset(readable(*row, number="1", exponent=0), "asset:child", resource=child)
+    contained = {"parents": {child: ("resource:bank", "resource.battery", "asset:child")}, "functions": functions}
+    client, coordinator, _, entities = setup([record], **contained)
+    refresh(coordinator)
+    sensor, = shared(entities)
+    bank = _device_id("resource:bank")
+    assert registry.parent_of(child) == bank and sensor.device_info["via_device"][1] == bank
+
+    client.graph = {"functions": functions, "not_included": (("asset:parent", "source_unavailable"),)}
+    refresh(coordinator)
+    assert registry.parent_of(child) == bank, "a partial cut decides nothing about the parent"
+    client.graph = {"functions": functions}
+    refresh(coordinator)
+    assert registry.parent_of(child) is None and "via_device" not in sensor.device_info
+    registrations = registry.registrations
+    refresh(coordinator)
+    assert registry.registrations == registrations
+    client.graph = contained
+    refresh(coordinator)
+    assert registry.parent_of(child) == bank and sensor.device_info["via_device"][1] == bank
+    # The registry of an earlier run still names the parent that the new cut does not show.
+    _, coordinator, _, entities = setup([record], functions=functions)
+    refresh(coordinator)
+    assert registry.parent_of(child) is None
+    assert shared(entities)[0]._attr_unique_id == sensor._attr_unique_id
+
+
+@pytest.mark.parametrize("kind", ["resource.electrical_circuit", "resource.evse"])
+def test_a_child_that_leaves_the_lens_with_its_relation_loses_its_parent(monkeypatch, kind):
+    """Fields varied: the completeness of the cut, and a restart before any later update."""
+    registry = _ha_devices(monkeypatch)
+    child = "resource:circuit"
+    record = _as_asset(readable(*GRID_FREQUENCY, number="50", exponent=0), "asset:child", resource=child)
+    contained = {"parents": {child: ("resource:bank", "resource.battery", "asset:child")}, "functions": (child,)}
+    client, coordinator, _, entities = setup([record], **contained)
+    sensor, = shared(entities)
+    bank = _device_id("resource:bank")
+    assert registry.parent_of(child) == bank and sensor.device_info["via_device"][1] == bank
+
+    client.graph = {"unplaced": (child,), "not_included": (("asset:parent", "source_unavailable"),)}
+    refresh(coordinator)
+    assert registry.parent_of(child) == bank and sensor.device_info["via_device"][1] == bank
+    client.graph = {"unplaced": (child,)}
+    refresh(coordinator)
+    assert registry.parent_of(child) is None and "via_device" not in sensor.device_info
+    registrations = registry.registrations
+    refresh(coordinator)
+    assert registry.registrations == registrations
+
+    # A restart: the registry of the earlier run still names the parent.
+    registry.rows[resource_device_identifier("entry-1", child)].via_device_id = bank
+    _, _, _, entities = setup([record], unplaced=(child,))
+    assert registry.parent_of(child) is None and "via_device" not in shared(entities)[0].device_info
+
+
+def test_a_component_of_a_device_that_leaves_the_lens_does_not_keep_its_parent(monkeypatch):
+    registry = _ha_devices(monkeypatch)
+    row = ("storage", "1.1.0", "storage.temperature.cell", "storage.dimension.cell", "unit.kelvin")
+    record = _as_asset(readable(*row, number="300", exponent=0), "asset:observer", resource="resource:cell")
+    client, coordinator, _, entities = setup(
+        [record], owners={"resource:cell": "resource:pack"},
+        parents={"resource:pack": ("resource:bank", "resource.battery", "asset:observer")})
+    sensor, = shared(entities)
+    assert registry.parent_of("resource:pack") == _device_id("resource:bank")
+    client.graph = {"unplaced": ("resource:cell", "resource:pack")}
+    refresh(coordinator)
+    assert sensor.device_info["identifiers"] == {resource_device_identifier("entry-1", "resource:pack")}
+    assert "via_device" not in sensor.device_info and registry.parent_of("resource:pack") is None
+
+
+def test_a_function_resource_takes_a_parent_that_arrives_or_changes_later(monkeypatch):
+    registry = _ha_devices(monkeypatch)
+    record = _as_asset(readable(*GRID_FREQUENCY, number="50", exponent=0), "asset:child", resource="resource:circuit")
+    client, coordinator, _, entities = setup([record], functions=("resource:circuit",))
+    sensor, = shared(entities)
+    assert "via_device" not in sensor.device_info
+    for parent in ("resource:bank", "resource:other-bank"):
+        client.graph = {"functions": ("resource:circuit",),
+                        "parents": {"resource:circuit": (parent, "resource.battery", "asset:child")}}
+        refresh(coordinator)
+        assert sensor.device_info["via_device"] == resource_device_identifier("entry-1", parent)
+        assert registry.parent_of("resource:circuit") == _device_id(parent)
+    assert shared(entities) == [sensor]
+
+
+def _ha_entities(monkeypatch):
+    """Record the moves that an added entity makes in the entity registry."""
+    async def added(self):
+        return None
+
+    moves = []
+    module = ModuleType("homeassistant.helpers.entity_registry")
+    module.async_get = lambda hass: SimpleNamespace(
+        async_update_entity=lambda entity_id, **changes: moves.append(changes["device_id"]))
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(sys.modules["homeassistant.helpers"], "entity_registry", module, raising=False)
+    monkeypatch.setattr(sensor_platform.CoordinatorEntity, "async_added_to_hass", added, raising=False)
+    return moves
+
+
+def _add(entity, device_id):
+    """Add one entity as Home Assistant does, keeping its registry row current after a move."""
+    row = SimpleNamespace(entity_id="sensor.synthetic", device_id=device_id)
+    entity.hass, entity.registry_entry = None, row
+    entity.async_on_remove = lambda remove: None
+    entity.async_write_ha_state = lambda: None
+    asyncio.run(entity.async_added_to_hass())
+    return row
+
+
+def test_an_added_component_sensor_follows_its_component_to_another_equipment(monkeypatch):
+    moves = _ha_entities(monkeypatch)
+    registry = _ha_devices(monkeypatch)
+    row = ("storage", "1.1.0", "storage.temperature.cell", "storage.dimension.cell", "unit.kelvin")
+    record = _as_asset(readable(*row, number="300", exponent=0), "asset:observer", resource="resource:cell")
+    client, coordinator, _, entities = setup([record], owners={"resource:cell": "resource:pack-a"})
+    sensor, = shared(entities)
+    identity = sensor._attr_unique_id
+    assert sensor.device_info["identifiers"] == {resource_device_identifier("entry-1", "resource:pack-a")}
+    _add(sensor, _device_id("resource:pack-a"))
+    client.graph = {"owners": {"resource:cell": "resource:pack-b"}}
+    refresh(coordinator)
+    assert sensor.device_info["identifiers"] == {resource_device_identifier("entry-1", "resource:pack-b")}
+    assert moves == [_device_id("resource:pack-b")]
+    assert _device_id("resource:pack-b") in {entry.id for entry in registry.rows.values()}
+    assert sensor._attr_unique_id == identity and shared(entities) == [sensor]
+    # Without a resolved owner the last known device stays.
+    client.graph = {"owners": {"resource:cell": "resource:pack-b"}, "parents": {
+        "resource:cell": ("resource:pack-a", "resource.battery_pack", "asset:observer")}}
+    refresh(coordinator)
+    assert sensor.device_info["identifiers"] == {resource_device_identifier("entry-1", "resource:pack-b")}
+    assert moves == [_device_id("resource:pack-b")]
+
+
+def test_an_added_consumer_entity_moves_when_the_graph_later_names_another_owner(monkeypatch):
+    moves = _ha_entities(monkeypatch)
+    _ha_devices(monkeypatch)
+    key, data, _, row, resource = SHARED_WITH_CONSUMER["pv"]
+    record = _as_asset(readable(*row), "asset:observer", resource=resource)
+    client, coordinator, _, entities = setup([record], {key: _Consumer(data(Decimal(7)))})
+    entity, = entities_of_elements(entities)
+    _add(entity, _device_id("resource:inverter"))
+    assert moves == [_device_id(resource)]
+    entity.registry_entry.device_id = moves[-1]
+    for owner in ("resource:inverter", "resource:other-inverter"):
+        client.graph = {"owners": {resource: owner}}
+        refresh(coordinator)
+        assert entity.device_info["identifiers"] == {resource_device_identifier("entry-1", owner)}
+        assert moves[-1] == _device_id(owner)
+        entity.registry_entry.device_id = moves[-1]
+        refresh(coordinator)
+    assert len(moves) == 3
+
+
+def _declared(element_id, **changes):
+    """One catalog field declaration of a PV element on the inverter."""
+    pack = {"id": "helianthus.pack.pv", "version": "1.0.0"}
+
+    def reference(name):
+        return {"pack": pack, "id": name, "version": "1.0.0"}
+
+    zero = {"state": "declared", "inclusive": True, "value": {"coefficient": "0", "exponent10": 0}}
+    declaration = {
+        "definition": reference(element_id), "value_kind": "quantity",
+        "unit": {"state": "declared", "ref": reference("unit.watt")},
+        "minimum": zero, "maximum": {"state": "unbounded"}, "symbols": {"state": "not_applicable"}}
+    declaration.update(changes)
+    if "unit" in changes:
+        declaration["unit"] = {"state": "declared", "ref": reference(changes["unit"])}
+    return declaration
+
+
+def _bounded(coefficient, *, inclusive=True):
+    return {"state": "declared", "inclusive": inclusive, "value": {"coefficient": coefficient, "exponent10": 1}}
+
+
+@pytest.mark.parametrize("changes", [
+    {"maximum": _bounded("1")},
+    {"minimum": _bounded("2")},
+    {"minimum": {"state": "declared", "inclusive": False, "value": {"coefficient": "125", "exponent10": -1}}},
+    {"maximum": {"state": "declared", "inclusive": False, "value": {"coefficient": "125", "exponent10": -1}}},
+    {"unit": "unit.kelvin"},
+], ids=["maximum", "minimum", "minimum exclusive", "maximum exclusive", "unit"])
+def test_an_existing_sensor_validates_against_the_current_declaration(changes):
+    element = "pv.limit.active_power"
+    record = readable("pv", "1.0.0", element, "pv.dimension.inverter", "unit.watt")
+    before = {"entries": [_catalog_entry(element)], "field_metadata": [_declared(element)]}
+    client, coordinator, _, entities = setup([record], **before)
+    sensor, = shared(entities)
+    identity = sensor._attr_unique_id
+    assert sensor.available and sensor.native_value == Decimal("12.5")
+    after = {"entries": [_catalog_entry(element)], "field_metadata": [_declared(element, **changes)]}
+    client.graph = after
+    refresh(coordinator)
+    assert coordinator.last_update_success, coordinator.last_exception
+    assert not sensor.available and sensor.native_value is None
+    fresh, = shared(setup([record], **after)[3])
+    assert sensor.descriptor == fresh.descriptor
+    assert _presented(sensor) == _presented(fresh)
+    assert sensor._attr_unique_id == identity and shared(entities) == [sensor]
+    client.graph = before
+    refresh(coordinator)
+    assert sensor.available and sensor.native_value == Decimal("12.5")
+
+
+def _catalog_entry(element_id, **options):
+    from test_ha_class_map import catalog_entry
+
+    return catalog_entry(element_id, **options)
+
+
+def _presented(entity):
+    return tuple(getattr(entity, name) for name in (
+        "_attr_native_unit_of_measurement", "_attr_device_class", "_attr_state_class"))
+
+
+def test_an_existing_sensor_takes_the_current_presentation_and_vocabulary():
+    frequency, status = "pv.ac.frequency", "pv.status.operating"
+    records = [readable("pv", "1.0.0", frequency, "pv.dimension.inverter", "unit.hertz"),
+               _as_asset(readable("pv", "1.0.0", status, "pv.dimension.inverter", ""), "asset:status")]
+    client, coordinator, _, entities = setup(records)
+    measured, symbol = shared(entities)
+    assert measured._attr_state_class == "measurement" and symbol.native_value == "generating"
+    operation = _catalog_entry("pv.operation.set_frequency", operation={
+        "Argument": _catalog_entry(frequency)["Ref"], "Capability": _catalog_entry("pv.capability.frequency")["Ref"],
+        "EffectRule": _catalog_entry("pv.effect.frequency")["Ref"], "Parameters": None, "Release": None})
+    unused = {"state": "not_applicable"}
+    vocabulary = {"state": "declared", "values": [{"namespace": status, "token": "idle"}]}
+    client.graph = {
+        "entries": [_catalog_entry(frequency), operation, _catalog_entry(status, value_kind="symbol")],
+        "field_metadata": [_declared(frequency, unit="unit.hertz"), _declared(
+            status, value_kind="symbol", minimum=unused, maximum=unused, symbols=vocabulary) | {"unit": unused}]}
+    refresh(coordinator)
+    assert coordinator.last_update_success, coordinator.last_exception
+    assert _presented(measured) == ("Hz", "frequency", None) and measured.native_value == Decimal("12.5")
+    assert symbol.descriptor.symbols == ("idle",) and not symbol.available
+    assert shared(entities) == [measured, symbol]
+
+
+def test_a_followed_sensor_keeps_the_consumer_presentation_under_a_new_declaration():
+    key, data, empty, row, resource = SHARED_WITH_CONSUMER["pv"]
+    element = "pv.energy.generated"
+    record = _as_asset(readable(*row, number="36", exponent=0), "asset:observer", resource=resource)
+    consumer = _Consumer(empty)
+    client, coordinator, _, entities = setup([record], {key: consumer})
+    consumer.publish(data(Decimal(7)))
+    entity, = entities_of_elements(entities)
+    presented = _presented(entity)
+    client.graph = {"entries": [_catalog_entry(element)], "field_metadata": [
+        _declared(element, unit="unit.joule", maximum=_bounded("1"))]}
+    refresh(coordinator)
+    assert coordinator.last_update_success, coordinator.last_exception
+    assert not entity.available and entity.native_value is None
+    assert _presented(entity) == presented
+
+
+def test_a_consumer_entity_added_before_the_graph_attaches_sees_the_updated_graph(monkeypatch):
+    """The graph attaches after platform setup, when the consumer entity is already in Home Assistant."""
+    moves = _ha_entities(monkeypatch)
+    _ha_devices(monkeypatch)
+    key, data, _, row, resource = SHARED_WITH_CONSUMER["pv"]
+    record = _as_asset(readable(*row), "asset:observer", resource=resource)
+    graph_client = Client([record])
+
+    async def attach():
+        ha = _FakeHass()
+        ha.async_create_task = asyncio.create_task
+        entry = _FakeEntry("entry-1", {"device_coordinator": _FakeCoordinator([]),
+                                       "status_coordinator": _FakeCoordinator({}),
+                                       key: _Consumer(data(Decimal(7)))})
+        entities = []
+        await sensor_platform.async_setup_entry(ha, entry, entities.extend)
+        entity, = entities_of_elements(entities)
+        written = []
+        entity.hass = None
+        entity.registry_entry = SimpleNamespace(entity_id="sensor.synthetic", device_id="consumer device")
+        entity.async_on_remove = lambda remove: None
+        entity.async_write_ha_state = lambda: written.append(
+            (entity.available, entity.device_info["identifiers"], moves[-1]))
+        await entity.async_added_to_hass()
+        coordinator = SemanticSnapshotCoordinator(ha, graph_client)
+        await coordinator.async_request_refresh()
+        entry.runtime_data.semantic_snapshot_coordinator = coordinator
+        entry.runtime_data.semantic_snapshot_attached = True
+        entry.runtime_data.semantic_snapshot_sensors_setup()
+        written.clear()
+        graph_client.graph = {"owners": {resource: "resource:inverter"}}
+        await coordinator.async_request_refresh()
+        return written
+
+    written = asyncio.run(asyncio.wait_for(attach(), 5))
+    inverter = resource_device_identifier("entry-1", "resource:inverter")
+    assert written == [(True, {inverter}, inverter[1])]
+
+
+def test_an_existing_sensor_takes_a_new_value_kind():
+    element = "pv.limit.active_power"
+    record = readable("pv", "1.0.0", element, "pv.dimension.inverter", "unit.watt")
+    client, coordinator, _, entities = setup([record])
+    sensor, = shared(entities)
+    assert sensor.available
+    unused = {"state": "not_applicable"}
+    after = {"entries": [_catalog_entry(element, value_kind="boolean")], "field_metadata": [
+        _declared(element, value_kind="boolean", minimum=unused, maximum=unused) | {"unit": unused}]}
+    client.graph = after
+    refresh(coordinator)
+    assert coordinator.last_update_success, coordinator.last_exception
+    fresh, = shared(setup([record], **after)[3])
+    assert sensor.descriptor == fresh.descriptor and sensor.descriptor.kind == "boolean"
+    assert not sensor.available and not fresh.available
+    assert _presented(sensor) == _presented(fresh)
+
+
+def test_the_declaration_of_the_home_reading_decides_across_pack_versions():
+    """Fields varied: the pack version of the fact key, and the asset that observes it."""
+    element = "pv.limit.active_power"
+    later = {"id": "helianthus.pack.pv", "version": "1.1.0"}
+
+    def at(version, asset_id):
+        record = readable("pv", version, element, "pv.dimension.inverter", "unit.watt")
+        return _as_asset(record, asset_id, resource="resource:pv")
+
+    entry = _catalog_entry(element)
+    entry["Ref"]["owner"]["pack"] = later
+    declaration = _declared(element, maximum=_bounded("1"))
+    declaration["definition"]["pack"] = later
+    graph = {"entries": [_catalog_entry(element), entry], "field_metadata": [_declared(element), declaration]}
+    client, coordinator, _, entities = setup([at("1.0.0", "asset:pv")])
+    sensor, = shared(entities)
+    client.graph = graph
+    client.payload = {"semantic_snapshot": {"assets": [at("1.0.0", "asset:pv"), at("1.1.0", "asset:other")]}}
+    refresh(coordinator)
+    assert coordinator.last_update_success, coordinator.last_exception
+    assert sensor.descriptor.pack_version == "1.0.0" and sensor.available
+    client.payload = {"semantic_snapshot": {"assets": [at("1.1.0", "asset:pv"), at("1.0.0", "asset:other")]}}
+    refresh(coordinator)
+    assert sensor.descriptor.pack_version == "1.1.0" and sensor.descriptor.maximum == "1E+1"
+    assert not sensor.available and shared(entities) == [sensor]
