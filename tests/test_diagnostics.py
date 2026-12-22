@@ -442,7 +442,7 @@ class _GraphClient(_FakeClient):
             self.lens_reads.append(variables)
             if variables["lens"] == "lens.refused":
                 raise GraphQLResponseError([{"message": "refused", "extensions": {"code": "synthetic_refusal"}}])
-        return self.graph.answer(query)
+        return self.graph.answer(query, variables)
 
 
 def test_the_download_reports_the_newest_cut_and_the_resources_of_each_served_lens() -> None:

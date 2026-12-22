@@ -42,7 +42,7 @@ def readable(pack, version, fact_id, dimension_id, unit, *, number="125", expone
     candidate["value"] = value(payload={"unit": unit, "number": {
         "coefficient": number, "exponent10": exponent}})
     candidate["quality"].update(qualification="qualified", promotion="promoted")
-    evidence = {"owner": "synthetic.public", "kind": "test", "digest": digest("synthetic evidence"),
+    evidence = {"owner": "synthetic.public", "kind": "evidence.test", "digest": digest("synthetic evidence"),
                 "contract": "helianthus.semantic.kernel/v1", "access": "public", "redaction": "none"}
     candidate.update(binding_id="binding:synthetic", source_epoch_id="epoch:synthetic", driver_generation="1",
                      evidence=[deepcopy(evidence)])
@@ -93,7 +93,7 @@ class Client:
         if isinstance(self.payload, Exception):
             raise self.payload
         records = self.payload["semantic_snapshot"]["assets"]
-        reply = Graph(records, **self.graph).answer(query)
+        reply = Graph(records, **self.graph).answer(query, variables)
         if reply is not None:
             return reply
         return {"semantic_snapshot": {"assets": [
@@ -905,3 +905,68 @@ def test_a_parent_that_arrives_or_changes_later_reaches_the_registry_and_the_ent
         refresh(coordinator)
         assert len(created) == 2
     assert shared(entities) == [sensor]
+
+
+def _quantity(row):
+    return _candidate(row)["value"]["quantity"]
+
+
+def _candidate(row):
+    return row["snapshot"]["facts"][0]["candidates"][0]
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda row: _quantity(row).pop("unit"),
+    lambda row: _quantity(row).update(unit=7),
+    lambda row: _quantity(row)["number"].update(coefficient="1.5"),
+    lambda row: _candidate(row).pop("value"),
+    lambda row: _candidate(row)["quality"].pop("validity"),
+    lambda row: _candidate(row).update(origin=None),
+], ids=["unit missing", "unit type", "number", "value missing", "quality member missing", "origin missing"])
+def test_one_malformed_reading_leaves_its_siblings_available_and_is_logged_once(caplog, spoil):
+    records = [readable(*ROWS[0]), readable(*ROWS[1])]
+    client, coordinator, _, entities = setup(records)
+    sensor, sibling = shared(entities)
+    malformed = deepcopy(records)
+    spoil(malformed[0])
+    client.payload = {"semantic_snapshot": {"assets": malformed}}
+    for _ in range(2):
+        refresh(coordinator)
+        assert coordinator.last_update_success, coordinator.last_exception
+        assert not sensor.available and sensor.native_value is None
+        assert sibling.available and sibling.native_value == Decimal("12.5")
+    warning, = [entry.getMessage() for entry in caplog.records if "reading unavailable" in entry.getMessage()]
+    assert "pv.dc.power" in warning
+    # A new setup finds the valid sibling only, and the recovered reading later.
+    client, coordinator, _, entities = setup(malformed)
+    assert [entity.descriptor.fact_id for entity in shared(entities)] == ["storage.pack.power"]
+    client.payload = {"semantic_snapshot": {"assets": records}}
+    refresh(coordinator)
+    assert [entity.available for entity in shared(entities)] == [True, True]
+
+
+def test_reordered_qualifiers_name_the_same_reading():
+    """Fields varied: the qualifier order of the whole reply, then of the detail read alone."""
+    def record(order):
+        row = readable(*ROWS[0])
+        fact = row["snapshot"]["facts"][0]
+        for key in (fact["key"], fact["candidates"][0]["key"],
+                    *row["projection"]["dispositions"][0]["source_keys"]):
+            key["dimensions"].append({"id": "pv.dimension.limit", "value": value("boolean", False)})
+            key["dimensions"] = key["dimensions"][::order]
+        return row
+
+    def reorder(facts):
+        for fact in facts:
+            for key in (fact["key"], fact["candidates"][0]["key"]):
+                key["dimensions"].reverse()
+        return facts
+
+    client, coordinator, _, entities = setup([record(1)])
+    sensor, = shared(entities)
+    for graph in ({}, {"lens_facts": reorder}):
+        client.payload, client.graph = {"semantic_snapshot": {"assets": [record(-1)]}}, graph
+        refresh(coordinator)
+        assert coordinator.last_update_success, coordinator.last_exception
+        assert shared(entities) == [sensor]
+        assert sensor.available and sensor.native_value == Decimal("12.5")

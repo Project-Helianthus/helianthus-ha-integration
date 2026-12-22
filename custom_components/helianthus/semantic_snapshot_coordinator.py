@@ -13,6 +13,7 @@ from .coordinator_availability import recorded_paths_absent
 from .graph_read import (
     CatalogMetadata, GraphReadError, LensResult, ResourcePage, fetch_catalog, fetch_resources, fetch_rooted_lens,
 )
+from .resource_identity import element_key
 from .semantic_snapshot import MAX_ASSET_IDS, fetch_semantic_snapshot
 
 COMPOSITION_LENS = "lens.equipment_composition"
@@ -22,12 +23,17 @@ _LOGGER = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class SemanticRead:
-    """One whole read: the served cut, its catalog and the detail of its assets."""
+    """One whole read: the served cut, its catalog and the detail of its assets.
+
+    ``readable`` holds the observing asset and the element key of every fact
+    that a lens of the cut carries fresh, available and without conflict.
+    """
 
     listing: ResourcePage
     composition: LensResult
     catalog: CatalogMetadata
     assets: tuple[Mapping[str, Any], ...]
+    readable: frozenset[tuple[str, str]]
 
 
 class SemanticSnapshotCoordinator:
@@ -48,6 +54,8 @@ class SemanticSnapshotCoordinator:
         self.data: SemanticRead | None = None
         # The shared sensors that discovery created, by unique ID.
         self.sensors: Mapping[str, Any] = {}
+        # The elements with a malformed reading in the last applied read.
+        self._withheld: frozenset[str] = frozenset()
         self.last_update_success = False
         self.last_exception = None
         self.supported: bool | None = None
@@ -107,23 +115,36 @@ class SemanticSnapshotCoordinator:
 
     async def _read_cut(self) -> SemanticRead:
         """Read the listing, then every other document for the assets of its cut."""
+        withheld: dict[str, str] = {}
         listing = await fetch_resources(self.client)
         catalog = None if self.data is None else self.data.catalog
         if catalog is None or catalog.digest != listing.catalog:
             catalog = await fetch_catalog(self.client)
-        composition = await fetch_rooted_lens(self.client, catalog, COMPOSITION_LENS, listing.cut_id)
-        if {catalog.digest, composition.catalog} != {listing.catalog} or composition.cut.cut_id != listing.cut_id:
+        # A lens carries only the facts of its own planes, so every declared lens is read.
+        lenses = [await fetch_rooted_lens(self.client, catalog, lens, listing.cut_id, withheld)
+                  for lens in dict.fromkeys((COMPOSITION_LENS, *catalog.lens_depths))]
+        if (catalog.digest != listing.catalog
+                or {(lens.catalog, lens.cut.cut_id) for lens in lenses} != {(listing.catalog, listing.cut_id)}):
             raise GraphReadError("semantic read: documents come from different cuts")
         members = [asset_id for asset_id, _ in listing.members]
         assets: list[Mapping[str, Any]] = []
         for start in range(0, len(members), MAX_ASSET_IDS):
-            view = await fetch_semantic_snapshot(self.client, members[start:start + MAX_ASSET_IDS])
+            view = await fetch_semantic_snapshot(self.client, members[start:start + MAX_ASSET_IDS], withheld)
             assets.extend(view["assets"])
         listed = dict(listing.members)
         for asset in assets:
             if asset["snapshot"] is not None and asset["snapshot"]["snapshot_id"] != listed[asset["asset_id"]]:
                 raise GraphReadError("semantic read: asset detail comes from a different cut")
-        return SemanticRead(listing, composition, catalog, tuple(assets))
+        self._report_withheld(withheld)
+        readable = frozenset((fact.asset_id, element_key(fact.element_id, fact.dimensions))
+                             for lens in lenses for fact in lens.facts if fact.readable)
+        return SemanticRead(listing, lenses[0], catalog, tuple(assets), readable)
+
+    def _report_withheld(self, withheld: Mapping[str, str]) -> None:
+        """Log each element once, when its reading becomes malformed."""
+        for element_id in withheld.keys() - self._withheld:
+            _LOGGER.warning("Semantic reading unavailable for %s: %s", element_id, withheld[element_id])
+        self._withheld = frozenset(withheld)
 
     def _report_refresh(self) -> None:
         state = (self.supported, self.last_update_success)

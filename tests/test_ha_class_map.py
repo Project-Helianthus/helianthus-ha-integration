@@ -4,7 +4,8 @@ from decimal import Decimal
 
 import pytest
 
-from test_semantic_snapshot_sensors import readable, setup, shared
+from test_semantic_snapshot_client import value
+from test_semantic_snapshot_sensors import readable, refresh, setup, shared
 
 
 DIGEST = "sha256:" + "1" * 64
@@ -127,3 +128,45 @@ def test_migration_uses_supplied_catalog_without_reclassifying_saved_metadata():
     result = build_migration_plan(**data, catalog=catalog(published))
     assert result == {"proposed": [], "rejected": [
         {"index": 0, "reason": "migration fact has incompatible catalog value kind"}]}
+
+
+@pytest.mark.parametrize("declared", [False, True], ids=["no field metadata", "unit unknown"])
+def test_a_promoted_quantity_without_a_mapping_or_a_declared_unit_is_shown_in_its_wire_unit(declared):
+    element = "pv.accuracy.measured"
+    record = readable("pv", "1.0.0", element, "pv.dimension.inverter", "unit.ohm")
+    unknown = {"state": "unknown"}
+    metadata = [{"definition": {"pack": PACK, "id": element, "version": "1.0.0"}, "value_kind": "quantity",
+                 "unit": unknown, "minimum": unknown, "maximum": unknown, "symbols": {"state": "not_applicable"}}]
+    graph = {"entries": [catalog_entry(element)], "field_metadata": metadata if declared else None}
+    client, coordinator, _, entities = setup([record], **graph)
+    sensor, = shared(entities)
+    assert sensor.available and sensor.native_value == Decimal("12.5")
+    assert (sensor._attr_native_unit_of_measurement, sensor._attr_device_class, sensor._attr_state_class) == (
+        "Ω", None, None)
+    # The unit of the entity is fixed: a reading in another unit is not shown under it.
+    client.payload = {"semantic_snapshot": {"assets": [
+        readable("pv", "1.0.0", element, "pv.dimension.inverter", "unit.volt")]}}
+    refresh(coordinator)
+    assert coordinator.last_update_success and not sensor.available
+
+
+def test_a_promoted_symbol_without_field_metadata_shows_only_the_symbols_of_its_catalog_entry():
+    element = "pv.accuracy.state"
+    record = readable("pv", "1.0.0", element, "pv.dimension.inverter", "unit.ohm")
+    symbol = {"namespace": element, "token": "exact", "known": True}
+    record["snapshot"]["facts"][0]["candidates"][0]["value"] = value("symbol", symbol)
+    entry = catalog_entry(element, value_kind="symbol", symbols=[element + ".exact", element + ".rough"])
+    client, coordinator, _, entities = setup([record], entries=[entry])
+    sensor, = shared(entities)
+    assert sensor.available and sensor.native_value == "exact"
+    symbol["token"] = "other"
+    refresh(coordinator)
+    assert coordinator.last_update_success and not sensor.available
+
+
+def test_an_element_that_the_catalog_does_not_promote_gets_no_entity():
+    element = "pv.accuracy.measured"
+    record = readable("pv", "1.0.0", element, "pv.dimension.inverter", "unit.ohm")
+    entry = {**catalog_entry(element), "Disposition": "unsupported"}
+    assert shared(setup([record], entries=[entry])[3]) == []
+    assert shared(setup([record])[3]) == []

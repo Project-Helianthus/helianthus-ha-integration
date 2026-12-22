@@ -23,7 +23,12 @@ def resource_entity_unique_id(
     The identity owner supplies the same resource ID through metadata changes
     and a different resource ID for a declared replacement.
     """
-    parts = [entry_id, resource_id, element_id]
+    return _escaped_key((entry_id, resource_id)) + "|" + element_key(element_id, qualifiers)
+
+
+def element_key(element_id: str, qualifiers: Iterable[Mapping[str, Any]] = ()) -> str:
+    """Identify an element and its decoded qualifiers, in whatever order they arrive."""
+    parts = [element_id]
     for qualifier in sorted(qualifiers, key=lambda qualifier: qualifier["id"]):
         parts.append(qualifier["id"])
         parts.append(json.dumps(

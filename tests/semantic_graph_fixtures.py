@@ -23,6 +23,9 @@ OTHERS = {
 EQUIPMENT = {"resource.inverter", "resource.battery_pack", "resource.meter", "resource.equipment"}
 LENSES = ({"ID": LENS, "Question": "Which equipment contains which?", "Planes": ["physical"],
            "RootKinds": ["resource.equipment"], "Relations": [], "MaxDepth": 8},)
+# This lens reaches every listed resource and carries every fact of the records.
+FACT_LENS = "lens.energy_flow"
+ALL_LENSES = (*LENSES, {**LENSES[0], "ID": FACT_LENS, "Planes": ["energy"], "MaxDepth": 0})
 PACK = {"id": "helianthus.pack.infrastructure", "version": "1.0.0"}
 
 
@@ -87,14 +90,44 @@ def _subjects(records: list[dict]) -> dict[str, tuple[str, str]]:
     return found
 
 
+def _canonical(value):
+    """Leave out the null members, as the canonical encoder does."""
+    if isinstance(value, dict):
+        return {key: _canonical(member) for key, member in value.items() if member is not None}
+    return [_canonical(member) for member in value] if isinstance(value, list) else value
+
+
+def _lens_facts(record: dict, listed: dict) -> list[dict]:
+    """Return the facts of one record as a lens carries them, each on its listed subject."""
+    if record.get("snapshot") is None:
+        return []
+    evaluated = {row["candidate_id"]: row for row in record["evaluation"]["facts"]}
+    facts = []
+    for fact in record["snapshot"]["facts"]:
+        key = fact["key"]
+        subject = next((d["value"]["text"] for d in key["dimensions"] if d["value"]["text"] in listed), None)
+        if subject is not None:
+            pack = {"id": key["pack_id"], "version": key["pack_version"]}
+            facts.append(_canonical({
+                "asset_id": record["asset_id"], "key": key, "subject": subject, "revision": fact["revision"],
+                "definition": {"id": key["fact_id"], "version": "1.0.0", "pack": pack},
+                "candidates": fact["candidates"], "conflicts": fact["conflicts"],
+                "evaluation": [evaluated[row["candidate_id"]] for row in fact["candidates"]],
+                "aggregation": "not_applicable", "direction": "not_applicable"}))
+    return facts
+
+
 class Graph:
-    """The four graph documents of one cut over the given snapshot records."""
+    """The four graph documents of one cut over the given snapshot records.
+
+    ``lens_facts`` changes the facts of the fact lens before they are served.
+    """
 
     def __init__(self, records: list[dict], *, not_included=(), field_metadata=None, entries=(), parents=None,
-                 lenses=LENSES):
+                 lenses=ALL_LENSES, lens_facts=lambda facts: facts):
         self.records, self.not_included = records, not_included
         self.field_metadata, self.entries, self.parents = field_metadata, entries, parents or {}
-        self.lenses = lenses
+        self.lenses, self.lens_facts = lenses, lens_facts
 
     @property
     def catalog(self) -> str:
@@ -114,6 +147,15 @@ class Graph:
         rows = [{"resource_id": text, "kind": kind, "asset_id": asset_id}
                 for text, (kind, asset_id) in _subjects(self.records).items()]
         return {**self.cut, "catalog": self.catalog, "resources": rows}
+
+    def fact_lens(self) -> dict:
+        listed = _subjects(self.records)
+        rows = [{"resource": _resource(text, kind, "function"), "asset_id": asset_id, "depth": 0}
+                for text, (kind, asset_id) in listed.items()]
+        facts = [fact for record in self.records for fact in _lens_facts(record, listed)]
+        return {"contract": "helianthus.semantic.lens-result/v1", "lens": FACT_LENS, "catalog": self.catalog,
+                "cut": self.cut, "entry": {"kind": "lens_roots", "lens": FACT_LENS},
+                "resources": rows, "facts": self.lens_facts(facts)}
 
     def lens(self) -> dict:
         resources, relations = {}, []
@@ -144,12 +186,13 @@ class Graph:
         row = {"digest": self.catalog, "status": "accepted", "planes": [], "lenses": list(self.lenses), "entries": list(self.entries)}
         return row if self.field_metadata is None else {**row, "field_metadata": list(self.field_metadata)}
 
-    def answer(self, query: str) -> dict | None:
+    def answer(self, query: str, variables: dict | None = None) -> dict | None:
         """Return the reply to one graph document, or None for another document."""
         if query == RESOURCE_QUERY:
             return {"semantic_resources": json.dumps(self.resources())}
         if query == LENS_QUERY:
-            return {"semantic_lens": json.dumps(self.lens())}
+            fact_lens = (variables or {}).get("lens") == FACT_LENS
+            return {"semantic_lens": json.dumps(self.fact_lens() if fact_lens else self.lens())}
         if query == CATALOG_QUERY:
             return {"semantic_element_catalog": json.dumps(self.element_catalog())}
         return None

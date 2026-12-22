@@ -118,8 +118,11 @@ transition.
    representation, not qualification or admission. Alternatives and conflicts
    must not be silently collapsed into a chosen value. If no existing explicit
    presentation policy resolves candidates, expose no chosen sensor reading.
-6. Commit the validated refresh atomically. On a root already known to be
-   supported, a mixed identity/vector, malformed scalar, unresolved reference,
+6. Commit the validated refresh atomically. A candidate with a missing or
+   malformed member other than its ID, key and revision keeps its identity and
+   loses its value: only its own entity is unavailable. On a root already known to
+   be supported, a mixed identity/vector, any other malformed scalar, unresolved
+   reference,
    GraphQL `errors` (including a missing sub-field), null root, transport
    failure, `CONFLICT`, `RESOURCE_EXHAUSTED` or `UNAVAILABLE` rejects the whole
    attempt. A recorded schema that omits the snapshot root is the separate

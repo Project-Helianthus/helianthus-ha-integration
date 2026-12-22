@@ -151,3 +151,9 @@ def test_the_description_lists_the_fields_of_the_schema(name):
     described = dict(re.findall(r"(?m)^    ([a-z_]+):\n      required: (true|false)", section))
     _, schema, _ = offered(Client()).registered[name]
     assert described == {str(key): str(key.required).lower() for key in schema}
+
+
+def test_a_catalog_with_a_wrong_type_in_an_unused_member_is_an_invalid_reply():
+    lens = {**served_read("semantic_element_catalog")["lenses"][0], "RootKinds": False}
+    hass = offered(Client(change={"lenses": [lens]}))
+    assert hass.call("get_element_catalog", config_entry_id="entry-1") == {"error": {"code": "INVALID_REPLY"}}

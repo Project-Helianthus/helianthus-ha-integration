@@ -88,7 +88,7 @@ class Client:
             if isinstance(self.payload, Exception):
                 raise self.payload
             if graph is not None:
-                return Graph(self.payload["semantic_snapshot"]["assets"]).answer(query)
+                return Graph(self.payload["semantic_snapshot"]["assets"]).answer(query, variables)
             return self.payload
         finally:
             self.finished.set()

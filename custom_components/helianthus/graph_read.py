@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from types import MappingProxyType
@@ -21,6 +21,8 @@ class GraphReadError(ValueError):
 
 # The gateway contract accepts at most this many rows in one graph page.
 PAGE_SIZE = 4096
+# The contract's traversal depth for a lens that declares no depth of its own.
+MAX_TRAVERSAL_DEPTH = 32
 
 RESOURCE_QUERY = """query SemanticResources($cut_id: String, $page_size: Int!, $page_token: String, $kind: String, $plane: String) {
   semantic_resources(cut_id: $cut_id, page_size: $page_size, page_token: $page_token, kind: $kind, plane: $plane)
@@ -106,6 +108,8 @@ class FactIdentity:
     subject: str
     element_id: str
     dimensions: tuple[Mapping[str, Any], ...]
+    # The lens carries one candidate, fresh, available and without conflict.
+    readable: bool = False
 
 
 @dataclass(frozen=True)
@@ -528,15 +532,33 @@ def decode_lens_fact_identity(raw: object) -> FactIdentity:
             _element(sign["relation"])
     candidates = _kernel("[]FactCandidate", row["candidates"])
     evaluation = _kernel("[]EvaluatedFact", row["evaluation"])
-    _kernel("[]Conflict", row["conflicts"])
+    conflicts = _kernel("[]Conflict", row["conflicts"])
     by_id = {candidate["candidate_id"]: candidate["revision"] for candidate in candidates}
     evaluated = {item["candidate_id"]: item["candidate_revision"] for item in evaluation}
     if len(by_id) != len(candidates) or len(evaluated) != len(evaluation) or by_id != evaluated:
         raise GraphReadError("lens fact: candidate/evaluation mismatch")
     if any(fact_key(candidate["key"]) != fact_key(key) for candidate in candidates):
         raise GraphReadError("lens fact: candidate key mismatch")
+    readable = not conflicts and [
+        (item["freshness"], item["effective_availability"]) for item in evaluation] == [("fresh", "available")]
     return FactIdentity(_kernel("AssetID", row["asset_id"]), _lens_subject(row["subject"], key),
-                        definition["id"], key["dimensions"])
+                        definition["id"], key["dimensions"], readable)
+
+
+def _lens_facts(raw: object, withheld: dict[str, str] | None) -> tuple[FactIdentity, ...]:
+    """Decode the facts; with ``withheld``, leave out and report one that does not decode."""
+    facts = []
+    for item in _array(raw, "lens facts"):
+        try:
+            facts.append(decode_lens_fact_identity(item))
+        except GraphReadError as exc:
+            if withheld is None:
+                raise
+            key = item.get("key") if isinstance(item, dict) else None
+            element = key.get("fact_id") if isinstance(key, dict) else None
+            named = isinstance(element, str) and _DEFINITION_ID.fullmatch(element)
+            withheld.setdefault(element if named else "unknown", str(exc))
+    return tuple(facts)
 
 
 def bind_fact_identity(
@@ -653,7 +675,7 @@ def _home_assets(assets: Sequence[str], cut: GraphCut, context: str) -> None:
         raise GraphReadError(f"{context}: home asset absent from cut")
 
 
-def decode_lens_result(raw: object) -> LensResult:
+def decode_lens_result(raw: object, withheld: dict[str, str] | None = None) -> LensResult:
     """Decode one lens page. A lens without a root resource is a valid empty result."""
     row = _record(raw, {"contract", "lens", "catalog", "cut", "entry", "resources"}, "lens result",
                   {"entry_status", "relations", "absences", "facts", "services", "capabilities",
@@ -664,7 +686,7 @@ def decode_lens_result(raw: object) -> LensResult:
     resources = tuple(decode_lens_resource(item) for item in _array(row["resources"], "lens resources"))
     _unique_resources([item.resource.resource_id for item in resources], "lens result")
     relations = tuple(decode_lens_relation(item) for item in _array(row.get("relations", []), "lens relations"))
-    facts = tuple(decode_lens_fact_identity(item) for item in _array(row.get("facts", []), "lens facts"))
+    facts = _lens_facts(row.get("facts", []), withheld)
     _home_assets([item.asset_id for item in (*resources, *relations, *facts)], cut, "lens result")
     return LensResult(
         _kernel("DefinitionID", row["lens"]), _kernel("Digest", row["catalog"]), cut, _entry_point(row["entry"]),
@@ -737,12 +759,76 @@ def combine_traversal_pages(pages: Sequence[TraversalPage]) -> TraversalPage:
     return result
 
 
-_CATALOG_LENS_FIELDS = {"ID", "Question", "Planes", "RootKinds", "Relations", "MaxDepth"}
-_CATALOG_ELEMENT_FIELDS = {
-    "Ref", "ElementKind", "Disposition", "Planes", "Reason", "Tracking", "Admission",
-    "ResourceKind", "Relation", "Dimension", "Service", "Fact", "Capability", "Operation",
-    "EffectRule", "KernelState", "Presentation", "Event",
-}
+_Check = Callable[[object], object]
+
+
+def _scalar(kind: str) -> _Check:
+    return lambda raw: _kernel(kind, raw)
+
+
+def _null_or(check: _Check) -> _Check:
+    return lambda raw: None if raw is None else check(raw)
+
+
+def _list_of(check: _Check) -> _Check:
+    """Accept an array; the encoder writes null for an empty one."""
+    return _null_or(lambda raw: [check(item) for item in _array(raw, "catalog list")])
+
+
+def _members_of(context: str, **checks: _Check) -> _Check:
+    """Accept an object with exactly these members, each of its own type."""
+    def check(raw: object) -> dict:
+        row = _record(raw, set(checks), context)
+        for name, member in checks.items():
+            member(row[name])
+        return row
+    return check
+
+
+def _optional_id(raw: object) -> object:
+    """Accept a definition ID; the encoder writes an empty text for an absent one."""
+    return raw if raw == "" else _kernel("DefinitionID", raw)
+
+
+# The complete catalog document. A member that the integration does not use is
+# checked too, because the catalog action returns the served record.
+_text, _texts, _flag = _scalar("string"), _list_of(_scalar("string")), _scalar("bool")
+_definition_ids, _elements, _optional_element = _list_of(_scalar("DefinitionID")), _list_of(_element), _null_or(_element)
+_catalog_admission = _members_of("catalog admission", Arm=_text, Evidence=_texts, ResearchReport=_text)
+_catalog_plane = _members_of("catalog plane", ID=_text, Question=_text, Admission=_catalog_admission)
+_catalog_lens = _members_of(
+    "catalog lens", ID=_scalar("DefinitionID"), Question=_text, Planes=_null_or(_planes),
+    RootKinds=_definition_ids, Relations=_elements, MaxDepth=_scalar("int32"))
+_catalog_element = _members_of(
+    "catalog entry", Ref=_element, ElementKind=_text, Disposition=_text, Planes=_null_or(_planes),
+    Reason=_optional_id, Tracking=_text, Admission=_catalog_admission,
+    ResourceKind=_null_or(_members_of("catalog resource kind", AnchorClass=_text, InstallationRoot=_flag)),
+    Relation=_null_or(_members_of(
+        "catalog relation", CoreType=_text, Orientation=_text, FromKinds=_definition_ids, ToKinds=_definition_ids,
+        Cardinality=_text, OverTime=_flag, Medium=_text, BasisClasses=_texts,
+        EndpointDimensions=_null_or(_members_of("catalog relation endpoints", From=_element, To=_element)))),
+    Dimension=_null_or(_members_of(
+        "catalog dimension", Role=_text, ResourceKind=_optional_id, AnchorClasses=_texts, ValueKind=_text,
+        Unit=_optional_id, Symbols=_texts)),
+    Service=_null_or(_members_of(
+        "catalog service", FactKeyDimension=_element, SubjectKind=_optional_id, SubjectClasses=_texts)),
+    Fact=_null_or(_members_of(
+        "catalog fact", ValueKind=_text, Aggregation=_text, Direction=_text, Qualifiers=_elements, Symbols=_texts,
+        Subject=_members_of("catalog fact subject", Status=_text, Dimension=_optional_element, Kind=_optional_id,
+                            QualifierDimension=_optional_element),
+        SignReference=_null_or(_members_of(
+            "catalog sign reference", NativeConvention=_flag, Relation=_optional_element)))),
+    Capability=_null_or(_members_of("catalog capability", Service=_element, Operation=_optional_element)),
+    Operation=_null_or(_members_of(
+        "catalog operation", Argument=_element, Capability=_element, EffectRule=_element, Parameters=_elements,
+        Release=_null_or(_members_of("catalog operation release", Argument=_scalar("Value"))))),
+    EffectRule=_null_or(_members_of("catalog effect rule", Operation=_element, Fact=_element)),
+    KernelState=_null_or(_members_of("catalog kernel state", KernelType=_text, Values=_texts)),
+    Presentation=_null_or(_members_of("catalog presentation", Target=_text)),
+    Event=_null_or(_members_of(
+        "catalog event", Service=_element, Trigger=_element, Condition=_text, Symbols=_texts, Payload=_elements,
+        Origin=_text)),
+)
 _CATALOG_VALUE_KINDS = {"boolean", "quantity", "records", "symbol", "symbols", "text", "time"}
 _CATALOG_ELEMENT_KINDS = {"resource_kind", "relation", "dimension", "service", "fact", "capability",
                           "operation", "effect_rule", "evidence_state", "lifecycle_state", "presentation", "event"}
@@ -865,10 +951,11 @@ def decode_catalog_metadata(raw: object) -> CatalogMetadata:
     row = _record(raw, {"digest", "status", "entries", "planes", "lenses"}, "element catalog", {"field_metadata"})
     digest = _kernel("Digest", row["digest"])
     _enum(row["status"], {"accepted", "draft"}, "catalog status")
-    _array(row["planes"], "catalog planes")
+    for plane in _array(row["planes"], "catalog planes"):
+        _catalog_plane(plane)
     lens_depths = {}
     for raw_lens in _array(row["lenses"], "catalog lenses"):
-        lens = _record(raw_lens, _CATALOG_LENS_FIELDS, "catalog lens")
+        lens = _catalog_lens(raw_lens)
         lens_id = _kernel("DefinitionID", lens["ID"])
         if lens_id in lens_depths:
             raise GraphReadError("catalog: duplicate lens")
@@ -878,7 +965,7 @@ def decode_catalog_metadata(raw: object) -> CatalogMetadata:
     refs = set()
     arguments = set()
     for raw_entry in _array(row["entries"], "catalog entries"):
-        entry = _record(raw_entry, _CATALOG_ELEMENT_FIELDS, "catalog entry")
+        entry = _catalog_element(raw_entry)
         definition = _element(entry["Ref"])
         if definition in refs:
             raise GraphReadError("catalog: duplicate element definition")
@@ -923,9 +1010,10 @@ async def fetch_resources(client: Any, **filters: Any) -> ResourcePage:
 
 
 async def fetch_lens(client: Any, lens: str, entry: Mapping[str, str], direction: str, depth: int,
-                     **cut: Any) -> LensResult:
+                     withheld: dict[str, str] | None = None, **cut: Any) -> LensResult:
     variables = {"lens": lens, "entry": dict(entry), "direction": direction, "depth": depth, **cut}
-    return combine_lens_pages(await _read_pages(client, LENS_QUERY, "semantic_lens", variables, decode_lens_result))
+    return combine_lens_pages(await _read_pages(
+        client, LENS_QUERY, "semantic_lens", variables, lambda raw: decode_lens_result(raw, withheld)))
 
 
 async def fetch_traversal(client: Any, entry: Mapping[str, str], direction: str, depth: int,
@@ -939,9 +1027,10 @@ async def fetch_catalog(client: Any) -> CatalogMetadata:
     return decode_catalog_metadata(graph_field(await client.execute(CATALOG_QUERY), "semantic_element_catalog"))
 
 
-async def fetch_rooted_lens(client: Any, catalog: CatalogMetadata, lens: str, cut_id: str) -> LensResult:
+async def fetch_rooted_lens(client: Any, catalog: CatalogMetadata, lens: str, cut_id: str,
+                            withheld: dict[str, str] | None = None) -> LensResult:
     """Read a whole lens from its own roots, as deep as the catalog declares."""
     if lens not in catalog.lens_depths:
         raise GraphReadError(f"catalog: {lens} is not a served lens")
     return await fetch_lens(client, lens, {"kind": "lens_roots", "lens": lens}, "both",
-                            catalog.lens_depths[lens], cut_id=cut_id)
+                            catalog.lens_depths[lens] or MAX_TRAVERSAL_DEPTH, withheld, cut_id=cut_id)

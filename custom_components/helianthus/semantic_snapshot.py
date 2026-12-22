@@ -390,6 +390,8 @@ _PATTERNS = {
 # A record value holds typed values itself, so a finite GraphQL selection cannot
 # ask for it. The typed read reports its kind and leaves this arm absent.
 _UNSELECTED = ("Value", "records")
+# The members that join a candidate to its fact and its evaluation.
+_CANDIDATE_IDENTITY = frozenset(("candidate_id", "key", "revision"))
 
 
 def _selection(record: str) -> str:
@@ -413,17 +415,21 @@ def _fail(code: str) -> None:
     raise SemanticSnapshotError("semantic snapshot: " + code)
 
 
-def decode_record(kind: str, raw: Any) -> Any:
-    """Decode one typed value, array or record of the kernel contract."""
+def decode_record(kind: str, raw: Any, withheld: dict[str, str] | None = None) -> Any:
+    """Decode one typed value, array or record of the kernel contract.
+
+    With ``withheld``, a candidate whose reading does not decode keeps its
+    identity and loses its value; the map gets its element ID and the reason.
+    """
     kind = kind.removeprefix("*")
     if kind.startswith("[]"):
         if not isinstance(raw, list):
             _fail("invalid array")
-        return tuple(decode_record(kind[2:], item) for item in raw)
+        return tuple(decode_record(kind[2:], item, withheld) for item in raw)
     if kind not in RECORDS:
         _validate_scalar(kind, raw)
         return raw
-    out = _decode_members(kind, raw)
+    out = _decode_members(kind, raw, withheld)
     if kind == "Decimal":
         return _decimal(out["coefficient"], out["exponent10"])
     if kind == "FactKey":
@@ -435,18 +441,32 @@ def decode_record(kind: str, raw: Any) -> Any:
     return MappingProxyType(out)
 
 
-def _decode_members(kind: str, raw: Any) -> dict[str, Any]:
+def _decode_members(kind: str, raw: Any, withheld: dict[str, str] | None) -> dict[str, Any]:
     if not isinstance(raw, dict):
         _fail("invalid record")
     out = {}
+    reason = None
     for field, child, nullable in RECORDS[kind]:
-        if field not in raw and (kind, field) != _UNSELECTED:
-            _fail("unselected member")
-        value = raw.get(field)
-        if value is None and not nullable:
-            _fail("missing member")
-        out[field] = None if value is None else decode_record(child, value)
+        try:
+            out[field] = _decode_member(kind, raw, field, child, nullable, withheld)
+        except SemanticSnapshotError as exc:
+            if withheld is None or kind != "FactCandidate" or field in _CANDIDATE_IDENTITY:
+                raise
+            out[field] = None
+            reason = reason or str(exc)
+    if reason is not None:
+        out["value"] = None
+        withheld.setdefault(out["key"]["fact_id"], reason)
     return out
+
+
+def _decode_member(kind, raw, field, child, nullable, withheld) -> Any:
+    if field not in raw and (kind, field) != _UNSELECTED:
+        _fail("unselected member")
+    value = raw.get(field)
+    if value is None and not nullable:
+        _fail("missing member")
+    return None if value is None else decode_record(child, value, withheld)
 
 
 def _decimal(coefficient: str, exponent: int) -> Decimal:
@@ -670,7 +690,9 @@ def _validate_asset(asset: Mapping[str, Any]) -> None:
             _fail("invalid loss accounting")
 
 
-def normalize_semantic_snapshot(data: Any, asset_ids: Sequence[str]) -> Mapping[str, Any]:
+def normalize_semantic_snapshot(
+    data: Any, asset_ids: Sequence[str], withheld: dict[str, str] | None = None,
+) -> Mapping[str, Any]:
     """Validate an execute() result and return immutable detached public records."""
     ids = _asset_ids(asset_ids)
     if not isinstance(data, dict) or "semantic_snapshot" not in data or data.get("errors"):
@@ -681,7 +703,7 @@ def normalize_semantic_snapshot(data: Any, asset_ids: Sequence[str]) -> Mapping[
         raise SemanticSnapshotError("semantic snapshot: invalid JSON view") from None
     if size > 4 * 1024 * 1024:
         _fail("view size exceeded")
-    view = decode_record("View", data["semantic_snapshot"])
+    view = decode_record("View", data["semantic_snapshot"], withheld)
     assets = view["assets"]
     returned = [a["asset_id"] for a in assets]
     if len(returned) != len(ids) or set(returned) != set(ids):
@@ -717,8 +739,10 @@ def _asset_ids(asset_ids: Sequence[str]) -> tuple[str, ...]:
     return ids
 
 
-async def fetch_semantic_snapshot(client: GraphQLClient, asset_ids: Sequence[str]) -> Mapping[str, Any]:
+async def fetch_semantic_snapshot(
+    client: GraphQLClient, asset_ids: Sequence[str], withheld: dict[str, str] | None = None,
+) -> Mapping[str, Any]:
     """Read once, preserving GraphQLResponseError for optional-root classification."""
     ids = _asset_ids(asset_ids)
     data = await client.execute(SEMANTIC_SNAPSHOT_QUERY, {"asset_ids": list(ids)})
-    return normalize_semantic_snapshot(data, ids)
+    return normalize_semantic_snapshot(data, ids, withheld)

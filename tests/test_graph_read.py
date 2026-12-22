@@ -329,3 +329,45 @@ def test_a_traversal_sends_its_selection_and_a_rooted_lens_the_catalog_depth():
                                 "cut_id": "cut:one", "page_size": PAGE_SIZE}
     with pytest.raises(GraphReadError, match="not a served lens"):
         asyncio.run(fetch_rooted_lens(client, catalog, "lens.other", "cut:one"))
+
+
+_CATALOG_PLANE = {"ID": "energy", "Question": "Where does energy flow?",
+                  "Admission": {"Arm": "accepted_pack", "Evidence": ["fixture"], "ResearchReport": ""}}
+
+
+@pytest.mark.parametrize("part, path, wrong", [
+    ("lenses", ("RootKinds",), False), ("lenses", ("RootKinds",), [False]), ("lenses", ("Question",), 1),
+    ("lenses", ("Planes",), "physical"), ("lenses", ("Relations",), [{}]), ("lenses", ("MaxDepth",), True),
+    ("planes", ("Question",), None), ("planes", ("Admission", "Evidence"), [1]), ("planes", ("ID",), 1),
+    ("entries", ("Tracking",), None), ("entries", ("Reason",), False), ("entries", ("Planes",), {}),
+    ("entries", ("Admission", "Arm"), []), ("entries", ("ElementKind",), 1), ("entries", ("Event",), False),
+    ("entries", ("Fact", "Aggregation"), 1), ("entries", ("Fact", "Qualifiers"), [1]),
+    ("entries", ("Fact", "SignReference"), {"NativeConvention": 1, "Relation": None}),
+    ("entries", ("Fact", "Subject", "Kind"), 1),
+])
+def test_a_wrong_type_anywhere_in_the_catalog_is_a_decode_error(part, path, wrong):
+    """Fields varied: members of a lens, a plane and an element, at every depth."""
+    from test_ha_class_map import catalog_entry
+
+    reply = {**served_read("semantic_element_catalog"), "planes": [deepcopy(_CATALOG_PLANE)],
+             "entries": [catalog_entry("pv.energy.generated")]}
+    assert decode_catalog_metadata(deepcopy(reply)).lens_depths == {LENS: 8}
+    target = reply[part][0] = deepcopy(reply[part][0])
+    for member in path[:-1]:
+        target = target[member]
+    target[path[-1]] = wrong
+    with pytest.raises(GraphReadError):
+        decode_catalog_metadata(reply)
+
+
+def test_only_a_read_that_collects_withheld_facts_accepts_a_malformed_one():
+    lens = served_read("semantic_lens")
+    good = {**fact("resource:equipment:a"), "asset_id": "asset:a"}
+    bad = deepcopy(good)
+    del bad["key"]["dimensions"][1]["value"]["quantity"]["unit"]
+    lens["facts"] = [good, bad]
+    with pytest.raises(GraphReadError, match="missing member"):
+        decode_lens_result(lens)
+    withheld = {}
+    assert len(decode_lens_result(lens, withheld).facts) == 1
+    assert list(withheld) == ["pv.ac.current"]

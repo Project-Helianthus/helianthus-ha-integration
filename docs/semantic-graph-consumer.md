@@ -14,6 +14,7 @@ is in the [Helianthus docs](https://github.com/Project-Helianthus/helianthus-doc
 | Resource listing | `semantic_resources` | Every page of one cut. Gives the resources, the member assets and the assets the cut does not include, each with its reason. |
 | Element catalog | `semantic_element_catalog` | Read again only when the listing names another catalog digest. Gives the elements, resource kinds and lenses. |
 | Equipment composition | `semantic_lens` with `lens.equipment_composition` | Gives the devices and the parent of each device. |
+| Other lenses | `semantic_lens`, once for each lens of the catalog | Together with the composition, gives the facts that a lens admits. A lens carries only the facts of its own planes. |
 | Asset detail | `semantic_snapshot` | The facts of the member assets, at most 32 assets in one request. |
 
 All documents of one update must name the same cut and the same catalog digest.
@@ -25,7 +26,9 @@ A resource that appears in a later cut gets its entities at that update,
 without an option change and without a reload.
 
 The decoders are strict. An unknown member, a wrong type, a duplicate ID or a
-broken reference fails the document with an error that names the member. A lens
+broken reference fails the document with an error that names the member. This
+includes the members that the integration does not use. One malformed reading is
+the exception; see [Admission](#admission). A lens
 result without resources is valid. When the recorded schema omits one of the
 four roots, the consumer is unsupported for this connection. It logs one
 warning and stops polling.
@@ -81,8 +84,10 @@ until it is removed or migrated outside the integration.
 
 The wire uses SI units. The element catalog gives the kind, unit, bounds and
 symbols of an element when it publishes field declarations. Otherwise the
-integration uses its static row of the element. `ha_class_map.py` contains only
-the display unit, device class and state class of Home Assistant.
+integration uses its static row of the element. When there is no static row
+either, the catalog entry gives the kind and the symbols, and the first reading
+gives the unit. `ha_class_map.py` contains only the display unit, device class
+and state class of Home Assistant.
 
 A promoted element without a row in that table still gets a sensor. It shows
 the wire number in the wire unit, without a device class or state class.
@@ -110,14 +115,20 @@ the wire number in the wire unit, without a device class or state class.
 
 ## Admission
 
-An entity shows a value only when the fact has one candidate and no conflict,
+A shared entity shows a value only when a lens of the cut carries the fact
+fresh, available and without conflict. The detail read alone never admits a
+value. In the detail read, the fact must have one candidate and no conflict,
 and the candidate is qualified, promoted, valid, fresh and available. Its
 source binding must be current. A shared entity takes its value only from the
 home asset that the listing gives for its resource. When that source loses its
 value, the entity becomes unavailable. It does not show the value of another
 source. A stale PV or storage M2M reading also makes its entity unavailable.
 
-One invalid reading makes only its own entity unavailable.
+One invalid reading makes only its own entity unavailable. This includes a
+reading with a missing or malformed member. The log names the element and the
+reason once, and the entity recovers with the next valid reading. A malformed
+candidate ID, key or revision still fails the document, because the reading
+cannot be joined to its fact.
 
 ## Actions
 

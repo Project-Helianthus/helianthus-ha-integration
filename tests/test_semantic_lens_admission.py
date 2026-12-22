@@ -7,6 +7,8 @@ from decimal import Decimal
 
 import pytest
 
+from custom_components.helianthus.graph_read import LENS_QUERY
+from semantic_graph_fixtures import FACT_LENS, LENS
 from test_semantic_snapshot_sensors import _as_asset, readable, refresh, setup, shared
 
 METER = ("infrastructure", "1.0.0", "infrastructure.energy.import", "infrastructure.dimension.meter", "unit.joule")
@@ -96,3 +98,48 @@ def test_another_observer_never_replaces_a_lost_home_reading(loss):
     client.payload, client.graph = {"semantic_snapshot": {"assets": [home, observer]}}, {}
     refresh(coordinator)
     assert shared(entities) == [sensor] and sensor.native_value == Decimal("12.5")
+
+
+def _lens_evaluation(**changes):
+    def change(facts):
+        for fact in facts:
+            if fact["asset_id"] == "asset:meter":
+                fact["evaluation"][0].update(changes)
+        return facts
+    return change
+
+
+def _lens_conflict(facts):
+    for fact in facts:
+        if fact["asset_id"] == "asset:meter":
+            fact["conflicts"] = [{"conflict_id": "conflict:synthetic", "kind": "value", "state": "open",
+                                  "candidates": [fact["candidates"][0]["candidate_id"]], "evidence": []}]
+    return facts
+
+
+@pytest.mark.parametrize("lens_facts", [
+    lambda facts: [fact for fact in facts if fact["asset_id"] != "asset:meter"],
+    _lens_evaluation(freshness="stale"), _lens_evaluation(effective_availability="unavailable"), _lens_conflict,
+], ids=["not carried", "stale", "unavailable", "conflict"])
+def test_a_fresh_detail_value_that_no_lens_admits_is_never_shown(lens_facts):
+    """Only the lens changes; the detail read of both assets stays fresh and available."""
+    records = [record(), record("asset:meter-2")]
+    client, coordinator, _, entities = setup(records, lens_facts=lens_facts)
+    sibling, = shared(entities)
+    assert sibling._asset_id == "asset:meter-2" and sibling.available
+    client.graph = {}
+    refresh(coordinator)
+    _, sensor = shared(entities)
+    assert sensor.available and sensor.native_value == Decimal("12.5")
+    client.graph = {"lens_facts": lens_facts}
+    refresh(coordinator)
+    assert coordinator.last_update_success, coordinator.last_exception
+    assert not sensor.available and sensor.native_value is None
+    assert sibling.available
+
+
+def test_every_declared_lens_is_read_at_the_cut_of_the_listing():
+    client, coordinator, _, _ = setup([record()])
+    reads = [variables for query, variables in client.calls if query == LENS_QUERY]
+    assert [(read["lens"], read["depth"]) for read in reads] == [(LENS, 8), (FACT_LENS, 32)]
+    assert {read["cut_id"] for read in reads} == {coordinator.data.listing.cut_id}

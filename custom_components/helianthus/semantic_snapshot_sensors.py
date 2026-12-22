@@ -14,9 +14,12 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .asset_device import AssetDevice
-from .graph_read import CatalogFact, CatalogMetadata, FactIdentity, GraphReadError, LensResult, ResourceEntry
+from .graph_read import (
+    CatalogBound, CatalogFact, CatalogFieldDeclaration, CatalogMetadata, CatalogSymbol, CatalogUnit,
+    CatalogVocabulary, FactIdentity, GraphReadError, LensResult, ResourceEntry,
+)
 from .ha_class_map import element_presentation, presentation_for
-from .resource_identity import resource_entity_unique_id
+from .resource_identity import element_key, resource_entity_unique_id
 from .semantic_equipment_devices import bind_equipment_device, equipment_devices
 from .sensor_descriptors import element_label, element_translation
 from .unit_conversion import UnitConversion, to_display
@@ -167,15 +170,40 @@ def _bound(bound) -> tuple[str | None, bool]:
     return (None, True) if bound.value is None else (str(bound.value), bool(bound.inclusive))
 
 
+def _undeclared_field(fact: CatalogFact) -> CatalogFieldDeclaration | None:
+    """Describe a promoted member that the catalog publishes without a field declaration."""
+    if fact.disposition != "member":
+        return None
+    namespace = fact.definition.element_id
+    symbols = tuple(CatalogSymbol(namespace, token.removeprefix(namespace + ".")) for token in fact.symbols or ())
+    unknown = CatalogBound("unknown")
+    return CatalogFieldDeclaration(
+        fact.definition, fact.value_kind, CatalogUnit("unknown"), unknown, unknown,
+        CatalogVocabulary("declared" if symbols else "unknown", symbols))
+
+
+def _field_unit(
+    declared: CatalogFieldDeclaration, static: SemanticSensorDescriptor | None, served_unit: str | None,
+) -> str | None:
+    """Return the wire unit of an element; None while nothing names the unit of a quantity."""
+    if declared.unit.definition is not None:
+        return declared.unit.definition.element_id
+    if declared.value_kind != "quantity":
+        return ""
+    return served_unit if static is None else static.unit
+
+
 def _declared_descriptor(
-    fact: CatalogFact, catalog: CatalogMetadata, static: SemanticSensorDescriptor | None,
+    fact: CatalogFact, catalog: CatalogMetadata, static: SemanticSensorDescriptor | None, served_unit: str | None,
 ) -> SemanticSensorDescriptor | None:
-    """Build the presentation of one element from its served field declaration."""
+    """Build the presentation of one element from its catalog entry and field declaration."""
     ref = fact.definition
-    declared = catalog.field_metadata.get(ref)
+    declared = catalog.field_metadata.get(ref) or _undeclared_field(fact)
     if declared is None or declared.value_kind in _UNSERVED_KINDS:
         return None
-    unit = "" if declared.unit.definition is None else declared.unit.definition.element_id
+    unit = _field_unit(declared, static, served_unit)
+    if unit is None:
+        return None
     presentation, conversion = element_presentation(
         ref.element_id, unit, operation_argument=ref in catalog.operation_arguments)
     minimum, minimum_inclusive = _bound(declared.minimum)
@@ -190,12 +218,26 @@ def _declared_descriptor(
     )
 
 
-def descriptor_for(key: Mapping[str, Any], catalog: CatalogMetadata) -> SemanticSensorDescriptor | None:
-    """Prefer the served declaration; fall back to the static row of the element."""
+def descriptor_for(
+    key: Mapping[str, Any], catalog: CatalogMetadata, served_unit: str | None = None,
+) -> SemanticSensorDescriptor | None:
+    """Prefer the served declaration, then the static row, then the bare catalog entry.
+
+    ``served_unit`` is the unit of the reading. It is used only when neither
+    the catalog nor a static row names the unit.
+    """
     static = _STATIC.get((key["pack_id"], key["fact_id"]))
     fact = catalog.fact(key["pack_id"], key["pack_version"], key["fact_id"])
-    declared = None if fact is None else _declared_descriptor(fact, catalog, static)
-    return declared or static
+    if fact is None or (static is not None and fact.definition not in catalog.field_metadata):
+        return static
+    return _declared_descriptor(fact, catalog, static, served_unit) or static
+
+
+def _served_unit(fact) -> str | None:
+    """Return the one unit that the candidates of a fact carry."""
+    values = [candidate["value"] for candidate in fact["candidates"]]
+    units = {value["quantity"]["unit"] for value in values if value is not None and value["quantity"] is not None}
+    return units.pop() if len(units) == 1 else None
 
 
 def _subject(
@@ -295,7 +337,7 @@ def _admitted_value(asset, fact):
     if fact["conflicts"] or len(fact["candidates"]) != 1:
         return None
     candidate = fact["candidates"][0]
-    if not _source_admitted(asset["snapshot"], candidate):
+    if candidate["value"] is None or not _source_admitted(asset["snapshot"], candidate):
         return None
     quality = candidate["quality"]
     if (quality["qualification"] != "qualified" or quality["promotion"] != "promoted"
@@ -310,11 +352,6 @@ def _admitted_value(asset, fact):
     return candidate["value"]
 
 
-def _same_element(left, right) -> bool:
-    """Compare fact keys without the pack version, which is not part of the identity."""
-    return all(left[member] == right[member] for member in ("pack_id", "fact_id", "dimensions"))
-
-
 class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
     """A read-only view; admission never changes the entity's semantic identity."""
 
@@ -327,6 +364,7 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
         self._device = device
         self._asset_id = asset_id
         self._key = key
+        self._element = element_key(key["fact_id"], key["dimensions"])
         self.descriptor = descriptor
         self._attr_unique_id = unique_id
         translation = element_translation(descriptor.fact_id, component)
@@ -369,11 +407,19 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
         return self._device.device_info()
 
     def _observed(self):
-        """Return the resource's home asset and its fact; no other observer replaces them."""
+        """Return the resource's home asset and its fact; no other observer replaces them.
+
+        The pack version and the order of the qualifiers are not part of the
+        identity. A fact that no lens carries as readable is not shown.
+        """
+        if (self._asset_id, self._element) not in self.coordinator.data.readable:
+            return None
         for asset in self.coordinator.data.assets:
             if asset["asset_id"] == self._asset_id and asset["snapshot"] is not None:
                 for fact in asset["snapshot"]["facts"]:
-                    if _same_element(fact["key"], self._key):
+                    key = fact["key"]
+                    if (all(key[member] == self._key[member] for member in ("pack_id", "fact_id"))
+                            and element_key(key["fact_id"], key["dimensions"]) == self._element):
                         return asset, fact
         return None
 
@@ -434,7 +480,7 @@ class _Discovery:
         found = []
         for asset in read.assets:
             for fact in () if asset["snapshot"] is None else asset["snapshot"]["facts"]:
-                sensor = self._sensor(read, resources, asset["asset_id"], fact["key"])
+                sensor = self._sensor(read, resources, asset["asset_id"], fact)
                 if sensor is not None:
                     found.append(sensor)
         return found
@@ -451,8 +497,9 @@ class _Discovery:
         for sensor in self._known.values():
             sensor._device = self._devices.get(sensor._device.identifier, sensor._device)
 
-    def _sensor(self, read, resources, observer, key) -> SemanticSnapshotSensor | None:
-        descriptor = descriptor_for(key, read.catalog)
+    def _sensor(self, read, resources, observer, fact) -> SemanticSnapshotSensor | None:
+        key = fact["key"]
+        descriptor = descriptor_for(key, read.catalog, _served_unit(fact))
         subject = None if descriptor is None else _subject(key, descriptor, resources)
         if subject is None or (
                 descriptor.legacy_covered and observer == _legacy_bound_asset(self._data, descriptor.pack_id)):
@@ -461,10 +508,10 @@ class _Discovery:
             self._entry_id, subject.resource_id, key["fact_id"], key["dimensions"])
         if unique_id in self._known or unique_id in _consumer_unique_ids(self._data, descriptor.pack_id):
             return None
-        fact = FactIdentity(observer, subject.resource_id, key["fact_id"], key["dimensions"])
+        identity = FactIdentity(observer, subject.resource_id, key["fact_id"], key["dimensions"])
         try:
             device, component = bind_equipment_device(
-                self._entry_id, fact, subject, read.composition, read.catalog.resource_kinds)
+                self._entry_id, identity, subject, read.composition, read.catalog.resource_kinds)
         except GraphReadError as exc:
             if unique_id not in self._withheld:
                 self._withheld.add(unique_id)
