@@ -10,7 +10,11 @@
   device identifiers; the old registry entries are not migrated. Units shown
   and statistics classes do not change. A stale PV or storage reading, or one
   that the served graph withholds, makes its entity unavailable. A promoted
-  element without a valid first reading has an unavailable entity. The actions
+  element without a valid first reading has an unavailable entity. An asset
+  that publishes during a read does not make the other assets unavailable. A
+  promoted element without its own mapping is shown in kWh, °C, %, bar, L/min
+  or rpm instead of the SI unit. Diagnostic, sparse and advanced semantic
+  sensors are created enabled and hidden. The actions
   `helianthus.list_resources`, `helianthus.traverse`, `helianthus.get_lens` and
   `helianthus.get_element_catalog` return the served graph, and the diagnostics
   download contains its newest cut.

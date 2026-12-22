@@ -100,11 +100,12 @@ equipment resource is one device, and the equipment that contains it is its
 parent device. A resource that appears later gets its entities at the next
 update.
 
-A sensor is created at its first admitted reading and is then kept. Its unique
-ID contains the config entry, the resource, the element and the typed
-qualifiers. Units are converted once from SI to the display unit. A withheld or
-invalid reading makes only its own entity unavailable. Zero and false are real
-values. There is no native fallback, control or write on this path.
+A sensor is created when a lens carries the fact and a source promotes it, and
+is then kept. It is unavailable until its first admitted reading. Its unique ID
+contains the config entry, the resource, the element and the typed qualifiers.
+Units are converted once from SI to the display unit. A withheld or invalid
+reading makes only its own entity unavailable. Zero and false are real values.
+There is no native fallback, control or write on this path.
 
 See [docs/semantic-graph-consumer.md](docs/semantic-graph-consumer.md) for the
 reads, devices, identities and conversions.

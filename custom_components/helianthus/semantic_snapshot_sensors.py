@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import logging
@@ -18,7 +18,7 @@ from .graph_read import (
     CatalogBound, CatalogFact, CatalogFieldDeclaration, CatalogMetadata, CatalogSymbol, CatalogUnit,
     CatalogVocabulary, FactIdentity, GraphReadError, LensResult, ResourceEntry,
 )
-from .ha_class_map import element_presentation, presentation_for
+from .ha_class_map import element_presentation, presentation_for, visible_by_default
 from .resource_identity import element_key, resource_entity_unique_id
 from .semantic_equipment_devices import bind_equipment_device, equipment_devices
 from .sensor_descriptors import element_label, element_translation
@@ -43,6 +43,7 @@ class SemanticSensorDescriptor:
     kind: str = "quantity"
     minimum_inclusive: bool = True
     maximum_inclusive: bool = True
+    planes: tuple[str, ...] = ()
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -214,7 +215,7 @@ def _declared_descriptor(
         presentation.display_unit, presentation.device_class, presentation.state_class,
         static is not None and static.legacy_covered, minimum, maximum,
         tuple(symbol.token for symbol in declared.symbols.values), conversion, declared.value_kind,
-        minimum_inclusive, maximum_inclusive,
+        minimum_inclusive, maximum_inclusive, fact.planes,
     )
 
 
@@ -228,8 +229,10 @@ def descriptor_for(
     """
     static = _STATIC.get((key["pack_id"], key["fact_id"]))
     fact = catalog.fact(key["pack_id"], key["pack_version"], key["fact_id"])
-    if fact is None or (static is not None and fact.definition not in catalog.field_metadata):
+    if fact is None:
         return static
+    if static is not None and fact.definition not in catalog.field_metadata:
+        return replace(static, planes=fact.planes)
     return _declared_descriptor(fact, catalog, static, served_unit) or static
 
 
@@ -387,6 +390,10 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
         # False for an element that an M2M entity shows: this sensor then only
         # gives that entity the graph's admission and device.
         self.shown = True
+        # A diagnostic or advanced element, and one without a reading now, is
+        # created hidden. It is always created enabled.
+        self._attr_entity_registry_visible_default = (
+            visible_by_default(descriptor.fact_id, descriptor.planes) and self._reading() is not None)
 
     def follow(self, consumer):
         """Show the reading of the single-asset consumer entity with this unique ID.
@@ -440,7 +447,12 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
             return None
         observed = self._observed()
         value = None if observed is None else _admitted_value(*observed)
-        return None if value is None else _typed_reading(value, self.descriptor)
+        if value is None:
+            return None
+        asset, fact = observed
+        if coordinator.data.outlived(asset, fact["candidates"][0]):
+            return None
+        return _typed_reading(value, self.descriptor)
 
     @property
     def withheld(self) -> bool:
@@ -480,8 +492,8 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
         if read is None:
             return None
         reasons = dict(read.listing.not_included)
-        reasons.update((asset["asset_id"], asset["unavailable_reason"])
-                       for asset in read.assets if asset["unavailable_reason"])
+        # The read of an admitted asset decides, whatever a later cut includes.
+        reasons.update((asset["asset_id"], asset["unavailable_reason"]) for asset in read.assets)
         return reasons.get(self._asset_id)
 
 

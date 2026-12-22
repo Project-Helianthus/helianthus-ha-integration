@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from copy import deepcopy
 import importlib
 import json
 import logging
@@ -15,7 +14,7 @@ import pytest
 from runtime_fixtures import attach_runtime
 from custom_components.helianthus import DOMAIN, entry_cleanup
 from custom_components.helianthus.entry_cleanup import EntryResources
-from custom_components.helianthus.graph_read import GraphReadError
+from custom_components.helianthus.graph_read import RESOURCE_QUERY, GraphReadError
 from custom_components.helianthus.semantic_snapshot import SEMANTIC_SNAPSHOT_QUERY
 from custom_components.helianthus.semantic_snapshot_coordinator import (
     SemanticSnapshotCoordinator,
@@ -311,40 +310,153 @@ def test_documents_of_another_cut_or_catalog_fail_the_update_and_keep_the_state(
     asyncio.run(asyncio.wait_for(exercise(), timeout=5))
 
 
-def test_a_detail_that_advanced_after_the_listing_fails_the_update_and_keeps_the_state():
-    """Only the snapshot ID of the second asset differs from the one that the listing names."""
-    from test_semantic_snapshot_client import response
+MOVING, STILL = "asset:pv", "asset:storage"
 
-    class Advanced(Client):
-        advanced = False
 
-        async def execute(self, query, variables=None):
-            reply = await super().execute(query, variables)
-            if self.advanced and "semantic_snapshot" in reply:
-                reply = deepcopy(reply)
-                record = reply["semantic_snapshot"]["assets"][1]
-                for member in ("snapshot", "evaluation", "projection"):
-                    record[member]["snapshot_id"] = digest("advanced")
-                for selection in record["selections"]:
-                    selection["snapshot_id"] = digest("advanced")
+def published(asset_id, number):
+    """One cut of an asset: its snapshot ID and its reading both follow ``number``.
+
+    The reading is 30 seconds old in the cut and has a retention of 100 seconds.
+    """
+    from test_semantic_snapshot_sensors import ROWS, readable
+
+    row, = [row for row in ROWS if "asset:" + row[0] == asset_id]
+    record = readable(*row, number=str(number), exponent=0)
+    for member in ("snapshot", "evaluation", "projection"):
+        record[member]["snapshot_id"] = digest(f"{asset_id} {number}")
+    record["snapshot"]["facts"][0]["candidates"][0]["freshness_policy"]["retain_for_ns"] = str(100 * 10**9)
+    record["evaluation"]["context"]["evaluate_monotonic"]["nanoseconds"] = str(30 * 10**9)
+    return record
+
+
+class Publishing:
+    """Serve each lens at the listed cut and each detail as it is now.
+
+    ``pending`` holds what is published after the next listings, one batch of
+    records for each listing. Before the second listing of an update,
+    ``leaving`` leaves the cut, and ``failure`` is raised instead of a reply.
+    """
+
+    def __init__(self, *records):
+        self.now = {record["asset_id"]: record for record in records}
+        self.pending, self.not_included = [], ()
+        self.leaving = self.failure = None
+        self.listings, self.details = 0, []
+
+    async def execute(self, query, variables=None):
+        if query == RESOURCE_QUERY:
+            if self.failure is not None and self.listings:
+                raise self.failure
+            if self.leaving is not None and self.listings:
+                del self.now[self.leaving]
+                self.not_included = ((self.leaving, "source_unavailable"),)
+            self.listings += 1
+            self.cut = Graph(list(self.now.values()), not_included=self.not_included)
+            reply = self.cut.answer(query, variables)
+            for record in self.pending.pop(0) if self.pending else ():
+                self.now[record["asset_id"]] = record
             return reply
+        reply = self.cut.answer(query, variables)
+        if reply is not None:
+            return reply
+        self.details.append(variables["asset_ids"])
+        return {"semantic_snapshot": {"assets": [self.now[asset_id] for asset_id in variables["asset_ids"]]}}
 
-    async def exercise():
-        client = Advanced(response())
-        coordinator = SemanticSnapshotCoordinator(hass(), client)
-        await coordinator.async_request_refresh()
-        retained = coordinator.data
-        assert coordinator.last_update_success and retained is not None
-        client.advanced = True
-        await coordinator.async_request_refresh()
-        assert not coordinator.last_update_success and coordinator.data is retained
-        assert isinstance(coordinator.last_exception, GraphReadError)
-        assert "different cut" in str(coordinator.last_exception)
-        client.advanced = False
-        await coordinator.async_request_refresh()
-        assert coordinator.last_update_success and coordinator.last_exception is None
-        await coordinator.async_close()
-    asyncio.run(asyncio.wait_for(exercise(), timeout=5))
+    def update(self, coordinator, *pending):
+        """Run one update during which the batches of ``pending`` are published."""
+        self.pending, self.listings, self.details = list(pending), 0, []
+        asyncio.run(asyncio.wait_for(coordinator.async_request_refresh(), 5))
+        assert coordinator.last_update_success, coordinator.last_exception
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The monotonic seconds that the consumer reads."""
+    from custom_components.helianthus import semantic_snapshot_coordinator as module
+
+    now = SimpleNamespace(seconds=1000.0)
+    monkeypatch.setattr(module, "monotonic", lambda: now.seconds)
+    return now
+
+
+def discovered(client, *pending):
+    """Set up the sensor platform and return the state of each sensor by asset ID."""
+    from test_semantic_snapshot_sensors import _FakeCoordinator, _FakeEntry, _FakeHass, sensor_platform, shared
+
+    ha = _FakeHass()
+    ha.async_create_task = asyncio.create_task
+    coordinator = SemanticSnapshotCoordinator(ha, client)
+    client.update(coordinator, *pending)
+    entities = []
+    asyncio.run(sensor_platform.async_setup_entry(ha, _FakeEntry("entry-1", {
+        "device_coordinator": _FakeCoordinator([]), "status_coordinator": _FakeCoordinator({}),
+        "semantic_snapshot_coordinator": coordinator}), entities.extend))
+    return coordinator, lambda: {sensor._asset_id: sensor.native_value for sensor in shared(entities)}
+
+
+@pytest.mark.usefixtures("sensor_setup_loaded")
+def test_an_asset_that_publishes_during_a_read_is_read_again_in_the_same_update():
+    client = Publishing(published(MOVING, 1), published(STILL, 1))
+    coordinator, values = discovered(client)
+    assert values() == {MOVING: 1, STILL: 1}
+    assert (client.listings, client.details) == (1, [[MOVING, STILL]])
+    client.now[STILL] = published(STILL, 2)
+    client.update(coordinator, [published(MOVING, 2)])
+    assert values() == {MOVING: 2, STILL: 2}
+    # Only the asset that advanced has a second detail read, at the new listing.
+    assert (client.listings, client.details) == (2, [[MOVING, STILL], [MOVING]])
+    assert dict(coordinator.data.listing.members)[MOVING] == digest(f"{MOVING} 2")
+    assert coordinator.data.kept == frozenset()
+
+
+@pytest.mark.usefixtures("sensor_setup_loaded")
+def test_an_asset_that_advances_again_keeps_its_last_cut_until_the_retention_of_the_reading(clock):
+    """The kept cut was read at 1000 seconds, so its reading is retained for 70 seconds more."""
+    client = Publishing(published(MOVING, 1), published(STILL, 1))
+    coordinator, values = discovered(client)
+    number = 1
+    for elapsed, expected in ((60, 1), (70, 1), (71, None)):
+        clock.seconds = 1000.0 + elapsed
+        client.now[STILL] = published(STILL, number + 1)
+        client.update(coordinator, [published(MOVING, number + 1)], [published(MOVING, number + 2)])
+        number += 2
+        # The values of the cuts that were not settled are never shown.
+        assert values() == {MOVING: expected, STILL: number - 1}
+        assert client.listings == 2 and coordinator.data.kept == {MOVING}
+    kept, = [asset for asset in coordinator.data.assets if asset["asset_id"] == MOVING]
+    assert kept["snapshot"]["snapshot_id"] == digest(f"{MOVING} 1")
+    client.update(coordinator)
+    assert values() == {MOVING: number, STILL: number - 1} and coordinator.data.kept == frozenset()
+
+
+@pytest.mark.usefixtures("sensor_setup_loaded")
+def test_an_asset_that_never_settles_on_the_first_read_is_left_out_until_it_settles():
+    client = Publishing(published(MOVING, 1), published(STILL, 1))
+    coordinator, values = discovered(client, [published(MOVING, 2)], [published(MOVING, 3)])
+    assert values() == {STILL: 1} and coordinator.supported is True
+    assert [asset["asset_id"] for asset in coordinator.data.assets] == [STILL]
+    client.update(coordinator)
+    assert values() == {MOVING: 3, STILL: 1}
+
+
+@pytest.mark.usefixtures("sensor_setup_loaded")
+def test_a_failed_second_read_keeps_the_settled_assets():
+    client = Publishing(published(MOVING, 1), published(STILL, 1))
+    coordinator, values = discovered(client)
+    client.now[STILL] = published(STILL, 2)
+    client.failure = RuntimeError("synthetic read failure")
+    client.update(coordinator, [published(MOVING, 2)])
+    assert values() == {MOVING: 1, STILL: 2}
+
+
+@pytest.mark.usefixtures("sensor_setup_loaded")
+def test_an_asset_that_the_second_listing_does_not_include_is_not_kept():
+    client = Publishing(published(MOVING, 1), published(STILL, 1))
+    coordinator, values = discovered(client)
+    client.leaving = MOVING
+    client.update(coordinator, [published(MOVING, 2)])
+    assert values() == {MOVING: None, STILL: 1}
+    assert coordinator.data.listing.not_included == ((MOVING, "source_unavailable"),)
 
 
 @pytest.mark.parametrize("initial_success", [False, True])

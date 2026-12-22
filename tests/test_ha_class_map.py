@@ -1,6 +1,7 @@
 """HA presentation and served catalog roles are tested as distinct contracts."""
 
 from decimal import Decimal
+import json
 
 import pytest
 
@@ -170,3 +171,68 @@ def test_an_element_that_the_catalog_does_not_promote_gets_no_entity():
     entry = {**catalog_entry(element), "Disposition": "unsupported"}
     assert shared(setup([record], entries=[entry])[3]) == []
     assert shared(setup([record])[3]) == []
+
+
+@pytest.mark.parametrize("wire_unit, coefficient, exponent, display, unit", [
+    ("unit.joule", "9", 5, "0.25", "kWh"),
+    ("unit.joule", "12", 5, "0.333333333333", "kWh"),
+    ("unit.kelvin", "29815", -2, "25", "°C"),
+    ("unit.ratio", "125", -3, "12.5", "%"),
+    ("unit.pascal", "15", 4, "1.5", "bar"),
+    ("unit.cubic_metre_per_second", "2", -4, "12", "L/min"),
+    ("unit.reciprocal_second", "25", 0, "1500", "rpm"),
+])
+def test_a_quantity_without_a_mapping_is_shown_in_the_display_unit_of_its_kind(
+        wire_unit, coefficient, exponent, display, unit):
+    element = "pv.accuracy.measured"
+    record = readable("pv", "1.0.0", element, "pv.dimension.inverter", wire_unit, number=coefficient, exponent=exponent)
+    sensor, = shared(setup([record], entries=[catalog_entry(element)])[3])
+    assert sensor.available and sensor.native_value == Decimal(display)
+    assert (sensor._attr_native_unit_of_measurement, sensor._attr_device_class, sensor._attr_state_class) == (
+        unit, None, None)
+
+
+def test_every_recorded_element_of_a_converted_kind_has_its_display_unit():
+    """A temperature difference keeps its magnitude; the zero point applies to temperatures only."""
+    from custom_components.helianthus.graph_read import decode_catalog_metadata
+    from custom_components.helianthus.ha_class_map import element_presentation
+    from custom_components.helianthus.unit_conversion import UnitConversion
+    from semantic_graph_fixtures import recorded_reply
+
+    recorded = decode_catalog_metadata(json.loads(recorded_reply("semantic_element_catalog")))
+    shown, differences = {}, set()
+    for ref, declared in recorded.field_metadata.items():
+        if declared.unit.definition is not None:
+            presentation, conversion = element_presentation(ref.element_id, declared.unit.definition.element_id)
+            shown.setdefault(declared.unit.definition.element_id, set()).add(presentation.display_unit)
+            if conversion is UnitConversion.KELVIN_DIFFERENCE_TO_CELSIUS:
+                differences.add(ref.element_id)
+    assert (shown["unit.joule"], shown["unit.kelvin"]) == ({"kWh"}, {"°C"})
+    # The mapped power factors keep their number without a unit.
+    assert shown["unit.ratio"] == {"%", None}
+    assert differences == {
+        "thermal.calibration.temperature_offset", "thermal.configuration.emergency_heat_delta",
+        "thermal.dhw.setpoint_temperature_step", "thermal.limit.minimum_setpoint_deadband",
+        "thermal.limit.setpoint_step", "thermal.room.limit_setpoint_step", "thermal.room.setpoint_cooling_step",
+        "thermal.room.setpoint_heating_step", "thermal.setpoint.change_amount"}
+
+
+@pytest.mark.parametrize("element, dimension, unit, planes, stale, visible", [
+    ("pv.ac.power_factor", "pv.dimension.inverter", "unit.ratio", ["energy"], False, True),
+    ("pv.limit.active_power", "pv.dimension.inverter", "unit.watt", ["energy", "control"], False, True),
+    ("pv.ac.power_factor", "pv.dimension.inverter", "unit.ratio", ["energy"], True, False),
+    ("pv.temperature.inverter", "pv.dimension.inverter", "unit.kelvin", ["diagnostic"], False, False),
+    ("pv.status.fault", "pv.dimension.inverter", "", ["diagnostic"], False, False),
+    ("pv.accuracy.measured", "pv.dimension.inverter", "unit.watt", ["energy"], False, False),
+], ids=["ordinary", "ordinary limit", "sparse", "diagnostic", "diagnostic status", "advanced"])
+def test_only_an_ordinary_element_with_a_reading_is_visible_and_every_entity_is_enabled(
+        element, dimension, unit, planes, stale, visible):
+    number, exponent = ("29815", -2) if unit == "unit.kelvin" else ("1", 0)
+    record = readable("pv", "1.0.0", element, dimension, unit, number=number, exponent=exponent)
+    if stale:
+        record["evaluation"]["facts"][0]["freshness"] = "stale"
+    entry = {**catalog_entry(element, value_kind="quantity" if unit else "symbol"), "Planes": planes}
+    sensor, = shared(setup([record], entries=[entry])[3])
+    assert sensor.available is not stale
+    assert sensor._attr_entity_registry_visible_default is visible
+    assert getattr(sensor, "_attr_entity_registry_enabled_default", True) is True

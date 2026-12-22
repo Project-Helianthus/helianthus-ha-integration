@@ -273,8 +273,10 @@ reasons include `semantic.read.reason.asset_unknown`, `snapshot_unavailable`,
 transport or readable candidate proves neither support nor admission.
 
 The sensor platform defers shared-snapshot discovery until entry setup publishes
-its coordinator after platform forwarding. Only a currently admitted reading
-creates a new sensor; later loss retains that entity and makes it unavailable.
+its coordinator after platform forwarding. A sensor is created when a lens
+carries the fact and a source promotes it, also when the reading is not admitted
+yet; it is then unavailable. Later loss retains the entity and makes it
+unavailable.
 The PV active-power and
 export-power limit argument fields have no measurement state class.
 

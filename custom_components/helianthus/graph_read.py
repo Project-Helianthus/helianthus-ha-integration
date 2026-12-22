@@ -192,6 +192,7 @@ class CatalogFact:
     value_kind: str
     symbols: tuple[str, ...] | None
     subject_dimension: ElementRef | None
+    planes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -879,7 +880,7 @@ def _catalog_fact(definition, row: dict) -> CatalogFact:
     if (status == "resolved") != (dimension is not None):
         raise GraphReadError("catalog fact: invalid subject dimension")
     disposition = _enum(row["Disposition"], {"member", "unsupported", "unknown"}, "catalog disposition")
-    return CatalogFact(definition, disposition, kind, symbols, dimension)
+    return CatalogFact(definition, disposition, kind, symbols, dimension, tuple(row["Planes"] or ()))
 
 
 def _catalog_operation(raw: object) -> tuple[ElementRef, ...]:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 
 from .unit_conversion import UnitConversion
@@ -78,7 +79,7 @@ _PRESENTATION = {
 
 _NO_PRESENTATION = HaPresentation()
 
-# Wire unit -> the unit shown when an element has no mapped presentation.
+# Wire unit -> the unit shown when no display unit applies.
 _WIRE_UNITS = {
     "unit.ampere": "A", "unit.ampere_hour": "Ah", "unit.becquerel_per_cubic_metre": "Bq/m³",
     "unit.cubic_metre": "m³", "unit.cubic_metre_per_second": "m³/s", "unit.hertz": "Hz",
@@ -95,6 +96,19 @@ _CONVERSIONS = {
     ("unit.kelvin", "°C"): UnitConversion.KELVIN_POINT_TO_CELSIUS,
     ("unit.ratio", "%"): UnitConversion.RATIO_TO_PERCENT,
 }
+# Wire unit of a quantity kind -> display unit and conversion of every element
+# without a mapped presentation.
+_QUANTITY_KINDS = {
+    "unit.joule": ("kWh", UnitConversion.JOULE_TO_KILOWATT_HOUR),
+    "unit.kelvin": ("°C", UnitConversion.KELVIN_POINT_TO_CELSIUS),
+    "unit.ratio": ("%", UnitConversion.RATIO_TO_PERCENT),
+    "unit.pascal": ("bar", UnitConversion.PASCAL_TO_BAR),
+    "unit.cubic_metre_per_second": ("L/min", UnitConversion.CUBIC_METRE_PER_SECOND_TO_LITRE_PER_MINUTE),
+    "unit.reciprocal_second": ("rpm", UnitConversion.RECIPROCAL_SECOND_TO_REVOLUTION_PER_MINUTE),
+}
+# The catalog declares kelvin for a temperature and for a temperature
+# difference alike; only the last word of the element ID tells them apart.
+_TEMPERATURE_DIFFERENCES = ("_step", "_offset", "_delta", "_deadband", "_amount")
 
 
 def presentation_for(element_id: str, *, operation_argument: bool = False) -> HaPresentation:
@@ -105,14 +119,30 @@ def presentation_for(element_id: str, *, operation_argument: bool = False) -> Ha
     return presentation
 
 
+def visible_by_default(element_id: str, planes: Collection[str]) -> bool:
+    """Return whether an element is an ordinary one, which is not hidden.
+
+    An element that the catalog puts on the diagnostic plane is diagnostic. An
+    element without a mapped presentation is advanced.
+    """
+    return element_id in _PRESENTATION and "diagnostic" not in planes
+
+
+def _quantity_kind(element_id: str, wire_unit: str) -> tuple[HaPresentation, UnitConversion | None]:
+    """Return the display unit that the wire unit alone decides, without HA classes."""
+    if wire_unit == "unit.kelvin" and element_id.endswith(_TEMPERATURE_DIFFERENCES):
+        return HaPresentation("°C"), UnitConversion.KELVIN_DIFFERENCE_TO_CELSIUS
+    unit, conversion = _QUANTITY_KINDS.get(wire_unit, (_WIRE_UNITS.get(wire_unit), None))
+    return HaPresentation(unit), conversion
+
+
 def element_presentation(
     element_id: str, wire_unit: str, *, operation_argument: bool = False,
 ) -> tuple[HaPresentation, UnitConversion | None]:
     """Return the presentation of one element and its wire-to-display conversion."""
     presentation = presentation_for(element_id, operation_argument=operation_argument)
     conversion = _CONVERSIONS.get((wire_unit, presentation.display_unit))
-    wire_symbol = _WIRE_UNITS.get(wire_unit)
-    if conversion is None and wire_symbol not in (None, presentation.display_unit):
-        # Without a mapped unit pair the number stays a wire number, in the wire unit.
-        return HaPresentation(display_unit=wire_symbol), None
+    mapped = conversion is not None or _WIRE_UNITS.get(wire_unit) in (None, presentation.display_unit)
+    if element_id not in _PRESENTATION or not mapped:
+        return _quantity_kind(element_id, wire_unit)
     return presentation, conversion

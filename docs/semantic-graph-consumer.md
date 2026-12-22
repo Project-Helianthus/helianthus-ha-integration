@@ -17,10 +17,25 @@ is in the [Helianthus docs](https://github.com/Project-Helianthus/helianthus-doc
 | Other lenses | `semantic_lens`, once for each lens of the catalog | Together with the composition, gives the facts that a lens admits. A lens carries only the facts of its own planes. |
 | Asset detail | `semantic_snapshot` | The facts of the member assets, at most 32 assets in one request. |
 
-All documents of one update must name the same cut and the same catalog digest.
+The listing, the catalog and the lenses of one read must name the same cut and
+the same catalog digest. If they do not match, the update fails: the previous
+state stays, and the entities are unavailable until the next successful update.
+
 The detail of an asset must have the snapshot ID that the listing gives for
-that asset. A document that does not match fails the update: the previous state
-stays, and the entities are unavailable until the next successful update.
+that asset. An asset that publishes during the read has another snapshot ID.
+This does not fail the update:
+
+- All other assets are admitted normally.
+- For the assets that advanced, the integration repeats the listing, the lenses
+  and the detail once in the same update.
+- An asset that advances again, or whose second read fails, keeps the last cut
+  admitted for it, with the readings and times of that cut, until the next
+  update. The detail and the lens facts of an asset always come from one cut.
+- A kept reading becomes unavailable when it is older than its own retention,
+  `retain_for_ns`. Its age is its age in the kept cut plus the time since that
+  cut was read.
+- An asset that has no earlier cut, as on the first setup, is left out. The
+  other assets load, and this asset gets its entities when it settles.
 
 A resource that appears in a later cut gets its entities at that update,
 without an option change and without a reload.
@@ -94,15 +109,38 @@ either, the catalog entry gives the kind and the symbols, and the first reading
 gives the unit. `ha_class_map.py` contains only the display unit, device class
 and state class of Home Assistant.
 
-A promoted element without a row in that table still gets a sensor. It shows
-the wire number in the wire unit, without a device class or state class.
+A promoted element without a row in that table still gets a sensor, without a
+device class or state class. Its wire unit decides the display unit, so a new
+element with a unit of this table is converted too. A unit that is not in this
+table is shown as it is on the wire.
 
 | Wire | Display | Conversion |
 | --- | --- | --- |
 | Joule | kWh, or Wh for the PV M2M energy sensor | Divide by 3,600,000 or by 3,600 |
-| Kelvin | °C | Subtract 273.15 |
-| Ratio, for a percentage element | % | Multiply by 100 |
+| Kelvin, for a temperature | °C | Subtract 273.15 |
+| Kelvin, for a temperature difference | °C | None |
+| Ratio | %, or no unit for a power factor with a row in the table | Multiply by 100, or none for that power factor |
+| Pascal | bar | Divide by 100,000 |
+| Cubic metre per second | L/min | Multiply by 60,000 |
+| Reciprocal second | rpm | Multiply by 60 |
 | Ampere, volt, watt, hertz, ampere-hour | The same unit | None |
+
+The catalog gives kelvin for temperatures and for temperature differences. An
+element is a difference when its ID ends in `_step`, `_offset`, `_delta`,
+`_deadband` or `_amount`.
+
+### Visibility
+
+Every shared sensor is created enabled. The integration never disables one. It
+creates these sensors hidden:
+
+- Diagnostic: the catalog puts the element on the diagnostic plane.
+- Advanced: the element has no row in `ha_class_map.py`.
+- Sparse: the element has no admitted reading when its sensor is created.
+
+All other shared sensors are visible. Home Assistant uses this default only
+when it registers the entity, so a later change by a person stays. The PV,
+storage and EVSE M2M entities are visible.
 
 ### Declared losses
 
