@@ -22,11 +22,6 @@ ADOPTED = (
     "fan.py",
     "valve.py",
 )
-DEFERRED = (
-    "HelianthusPVM2MSensor",
-    "HelianthusStorageM2MSensor",
-    "HelianthusEVSEM2MSensor",
-)
 # platform, translation key, English name.
 # The platform case fails if the descriptor is filed under another platform.
 # The key case fails if the descriptor key or explicit translation key changes.
@@ -138,7 +133,7 @@ def test_adopted_entity_classes_set_translation_keys() -> None:
     missing = []
     for filename in ADOPTED:
         for node in _classes(COMPONENT / filename):
-            if not _has_entity_name(node) or node.name in DEFERRED:
+            if not _has_entity_name(node):
                 continue
             if not _assigns_translation_key(node):
                 missing.append(node.name)
@@ -152,7 +147,7 @@ def test_adopted_entities_do_not_store_a_name_beside_the_translation_key() -> No
         module = _module(COMPONENT / filename)
         for node in module.body:
             if isinstance(node, ast.ClassDef):
-                if node.name in DEFERRED or not _assigns_attribute(node, "_attr_translation_key"):
+                if not _assigns_attribute(node, "_attr_translation_key"):
                     continue
                 owner = node.name
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -172,16 +167,16 @@ def catalog_entity_name(platform: str, key: str) -> str:
     return strings["entity"][platform][key]["name"]
 
 
-def test_rekey_entities_keep_current_names_without_translation_keys() -> None:
-    sensor_classes = {node.name: node for node in _classes(COMPONENT / "sensor.py")}
-    for name in DEFERRED:
-        assert not _assigns_translation_key(sensor_classes[name])
-    semantic = {
-        node.name: node
-        for node in _classes(COMPONENT / "semantic_snapshot_sensors.py")
-    }
-    assert _has_entity_name(semantic["SemanticSnapshotSensor"])
-    assert not _assigns_translation_key(semantic["SemanticSnapshotSensor"])
+def test_every_semantic_element_name_is_published() -> None:
+    """Shared and M2M entities take their name from one table of element names."""
+    from test_sensor import _ensure_homeassistant_stubs
+
+    _ensure_homeassistant_stubs()
+    from custom_components.helianthus.sensor_descriptors import SEMANTIC_ELEMENT_FIELDS
+
+    section = _entity_section()["sensor"]
+    assert dict(SEMANTIC_ELEMENT_FIELDS).items() <= {
+        key: value["name"] for key, value in section.items()}.items()
 
 
 def test_recorded_english_names_match_descriptor_translations() -> None:

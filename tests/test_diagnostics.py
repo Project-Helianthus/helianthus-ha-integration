@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from test_graphql_document_contract import Selection, _schema, parse, validate
+from semantic_graph_fixtures import LENS, LENSES, Graph
 from test_sensor import _ensure_homeassistant_stubs
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "gateway_diagnostics_response.json"
@@ -80,6 +81,11 @@ from custom_components.helianthus.entry_connection import GatewayConnection  # n
 from custom_components.helianthus.entry_coordinators import DomainCoordinators  # noqa: E402
 from custom_components.helianthus.entry_devices import DeviceIdentities  # noqa: E402
 from custom_components.helianthus.entry_runtime import StartedListeners  # noqa: E402
+from custom_components.helianthus.graph_read import (  # noqa: E402
+    LENS_QUERY,
+    decode_catalog_metadata,
+    decode_resource_page,
+)
 from custom_components.helianthus.graphql import (  # noqa: E402
     GraphQLRequestError,
     GraphQLResponseError,
@@ -421,3 +427,48 @@ def test_descriptor_stores_never_leak_the_asset_reference_at_any_depth(
     result = asyncio.run(diagnostics.async_get_config_entry_diagnostics(hass, entry))
 
     assert SYNTHETIC_ASSET_REF not in json.dumps(result)
+
+
+class _GraphClient(_FakeClient):
+    """Also answers the lens reads of the download."""
+
+    def __init__(self, graph: Any) -> None:
+        super().__init__(response=_fixture_data())
+        self.graph = graph
+        self.lens_reads: list[dict[str, Any]] = []
+
+    async def execute(self, query: str, variables: Any = None) -> Any:
+        if query == LENS_QUERY:
+            self.lens_reads.append(variables)
+            if variables["lens"] == "lens.refused":
+                raise GraphQLResponseError([{"message": "refused", "extensions": {"code": "synthetic_refusal"}}])
+        return self.graph.answer(query)
+
+
+def test_the_download_reports_the_newest_cut_and_the_resources_of_each_served_lens() -> None:
+    lens = dict(LENSES[0])
+    record = {"asset_id": "asset:one", "snapshot": None}
+    graph = Graph([record], not_included=(("asset:two", "source_unavailable"),),
+                  parents={"resource:pack": ("resource:bank", "resource.battery", "asset:one")},
+                  lenses=(lens, {**lens, "ID": "lens.refused", "MaxDepth": 3}))
+    client = _GraphClient(graph)
+    listing = decode_resource_page(graph.resources())
+    catalog = decode_catalog_metadata(graph.element_catalog())
+    hass, entry = _setup(client)
+    entry.runtime_data.semantic_snapshot_coordinator = SimpleNamespace(
+        last_update_success=True, last_exception=None, data=SimpleNamespace(listing=listing, catalog=catalog))
+
+    result = asyncio.run(diagnostics.async_get_config_entry_diagnostics(hass, entry))["semantic_graph"]
+
+    assert result == {
+        "cut_id": listing.cut_id, "completeness": "partial",
+        "not_included": [{"asset_id": "asset:two", "reason": "source_unavailable"}],
+        "catalog": catalog.digest,
+        "lens_resources": {LENS: 1, "lens.refused": {"error": "synthetic_refusal"}},
+    }
+    assert [(read["lens"], read["depth"], read["cut_id"]) for read in client.lens_reads] == [
+        (LENS, 8, listing.cut_id), ("lens.refused", 3, listing.cut_id)]
+
+
+def test_the_download_says_when_no_cut_was_read() -> None:
+    assert _download(_FakeClient(response=_fixture_data()))["semantic_graph"] == {"error": "no cut"}

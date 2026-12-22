@@ -1,0 +1,286 @@
+{
+  "reads": [
+    {
+      "field": "semantic_resources",
+      "arguments": {
+        "kind": "resource.equipment",
+        "plane": "physical",
+        "page_size": 4
+      },
+      "data": {
+        "catalog": "$catalog",
+        "completeness": "partial",
+        "cut_id": "$cut",
+        "members": [
+          {
+            "asset_id": "asset:a",
+            "snapshot_id": "$snapshot_a"
+          },
+          {
+            "asset_id": "asset:b",
+            "snapshot_id": "$snapshot_b"
+          }
+        ],
+        "not_included": [
+          {
+            "asset_id": "asset:omitted",
+            "reason": "source_unavailable"
+          }
+        ],
+        "resources": [
+          {
+            "asset_id": "asset:a",
+            "kind": "resource.equipment",
+            "planes": [
+              "physical"
+            ],
+            "resource_id": "resource:equipment:a"
+          },
+          {
+            "asset_id": "asset:b",
+            "kind": "resource.equipment",
+            "planes": [
+              "physical"
+            ],
+            "resource_id": "resource:equipment:b"
+          }
+        ]
+      }
+    },
+    {
+      "field": "semantic_traversal",
+      "arguments": {
+        "entry": {
+          "kind": "resource",
+          "resource": "resource:site"
+        },
+        "planes": [
+          "energy"
+        ],
+        "definitions": [
+          {
+            "id": "infrastructure.relation.site_grid_connection",
+            "owner": {
+              "kind": "pack",
+              "pack": {
+                "id": "helianthus.pack.infrastructure",
+                "version": "1.0.0"
+              }
+            },
+            "version": "1.0.0"
+          }
+        ],
+        "direction": "outgoing",
+        "depth": 1,
+        "page_size": 2
+      },
+      "data": {
+        "catalog": "$catalog",
+        "completeness": "partial",
+        "cut_id": "$cut",
+        "entry": {
+          "kind": "resource",
+          "resource": "resource:site"
+        },
+        "members": [
+          {
+            "asset_id": "asset:a",
+            "snapshot_id": "$snapshot_a"
+          },
+          {
+            "asset_id": "asset:b",
+            "snapshot_id": "$snapshot_b"
+          }
+        ],
+        "not_included": [
+          {
+            "asset_id": "asset:omitted",
+            "reason": "source_unavailable"
+          }
+        ],
+        "relations": [
+          {
+            "asset_id": "asset:a",
+            "coherence": "coherent",
+            "definition": {
+              "id": "infrastructure.relation.site_grid_connection",
+              "owner": {
+                "kind": "pack",
+                "pack": {
+                  "id": "helianthus.pack.infrastructure",
+                  "version": "1.0.0"
+                }
+              },
+              "version": "1.0.0"
+            },
+            "from": "resource:site",
+            "state": "qualified",
+            "to": "resource:grid"
+          }
+        ],
+        "resources": [
+          {
+            "asset_id": "asset:a",
+            "depth": 0,
+            "kind": "resource.site",
+            "planes": [
+              "physical",
+              "energy",
+              "diagnostic"
+            ],
+            "resource_id": "resource:site"
+          },
+          {
+            "asset_id": "asset:a",
+            "depth": 1,
+            "kind": "resource.grid_connection",
+            "planes": [
+              "physical",
+              "energy",
+              "diagnostic"
+            ],
+            "resource_id": "resource:grid"
+          }
+        ]
+      }
+    },
+    {
+      "field": "semantic_lens",
+      "arguments": {
+        "entry": {
+          "kind": "lens_roots"
+        },
+        "lens": "lens.equipment_composition",
+        "direction": "both",
+        "depth": 2,
+        "page_size": 4
+      },
+      "data": {
+        "catalog": "$catalog",
+        "contract": "helianthus.semantic.lens-result/v1",
+        "cut": {
+          "completeness": "partial",
+          "cut_id": "$cut",
+          "members": [
+            {
+              "asset_id": "asset:a",
+              "snapshot_id": "$snapshot_a"
+            },
+            {
+              "asset_id": "asset:b",
+              "snapshot_id": "$snapshot_b"
+            }
+          ],
+          "not_included": [
+            {
+              "asset_id": "asset:omitted",
+              "reason": "source_unavailable"
+            }
+          ]
+        },
+        "entry": {
+          "kind": "lens_roots",
+          "lens": "lens.equipment_composition"
+        },
+        "lens": "lens.equipment_composition",
+        "resources": [
+          {
+            "asset_id": "asset:a",
+            "depth": 0,
+            "planes": [
+              "physical"
+            ],
+            "resource": {
+              "anchor": {
+                "basis": "operator_slot",
+                "class": "equipment",
+                "evidence": [
+                  {
+                    "access": "public",
+                    "contract": "synthetic/v1",
+                    "digest": "$evidence",
+                    "kind": "evidence.synthetic",
+                    "owner": "owner.synthetic",
+                    "redaction": "none"
+                  }
+                ],
+                "slot": "slot-resource:equipment:a"
+              },
+              "kind": "resource.equipment",
+              "origin": {
+                "evidence": [
+                  {
+                    "access": "public",
+                    "contract": "synthetic/v1",
+                    "digest": "$evidence",
+                    "kind": "evidence.synthetic",
+                    "owner": "owner.synthetic",
+                    "redaction": "none"
+                  }
+                ],
+                "kind": "operator",
+                "origin_id": "origin:resource:equipment:a"
+              },
+              "resource_id": "resource:equipment:a",
+              "revision": "1",
+              "state": "current"
+            }
+          },
+          {
+            "asset_id": "asset:b",
+            "depth": 0,
+            "planes": [
+              "physical"
+            ],
+            "resource": {
+              "anchor": {
+                "basis": "operator_slot",
+                "class": "equipment",
+                "evidence": [
+                  {
+                    "access": "public",
+                    "contract": "synthetic/v1",
+                    "digest": "$evidence",
+                    "kind": "evidence.synthetic",
+                    "owner": "owner.synthetic",
+                    "redaction": "none"
+                  }
+                ],
+                "slot": "slot-resource:equipment:b"
+              },
+              "kind": "resource.equipment",
+              "origin": {
+                "evidence": [
+                  {
+                    "access": "public",
+                    "contract": "synthetic/v1",
+                    "digest": "$evidence",
+                    "kind": "evidence.synthetic",
+                    "owner": "owner.synthetic",
+                    "redaction": "none"
+                  }
+                ],
+                "kind": "operator",
+                "origin_id": "origin:resource:equipment:b"
+              },
+              "resource_id": "resource:equipment:b",
+              "revision": "1",
+              "state": "current"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "field": "semantic_element_catalog",
+      "arguments": {},
+      "data": {
+        "digest": "$catalog",
+        "entries": "$catalog_entries",
+        "lenses": "$catalog_lenses",
+        "planes": "$catalog_planes",
+        "status": "accepted"
+      }
+    }
+  ]
+}

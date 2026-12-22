@@ -1,5 +1,5 @@
 {
- "source": "Type map of the gateway /graphql schema, recorded from the gateway's main branch on 2026-11-17 after the zone, circuit and hot-water fields took their docs-ebus names.",
+ "source": "Type map of the gateway /graphql schema, recorded from the gateway's main branch on 2026-12-22 after the semantic graph reads were added.",
  "query": "query",
  "mutation": "mutation",
  "subscription": "subscription",
@@ -1392,10 +1392,49 @@
     "schedules": {
      "type": "schedule_status"
     },
+    "semantic_element_catalog": {
+     "type": "String"
+    },
+    "semantic_lens": {
+     "type": "String",
+     "args": {
+      "cut_id": "String",
+      "depth": "Int!",
+      "direction": "String!",
+      "entry": "semantic_graph_entry_input!",
+      "lens": "String!",
+      "page_size": "Int!",
+      "page_token": "String"
+     }
+    },
+    "semantic_resources": {
+     "type": "String",
+     "args": {
+      "cut_id": "String",
+      "kind": "String",
+      "page_size": "Int!",
+      "page_token": "String",
+      "plane": "String"
+     }
+    },
     "semantic_snapshot": {
      "type": "semantic_snapshot_read",
      "args": {
       "asset_ids": "[ID!]!"
+     }
+    },
+    "semantic_traversal": {
+     "type": "String",
+     "args": {
+      "cut_id": "String",
+      "definitions": "[semantic_graph_element_ref_input!]",
+      "depth": "Int!",
+      "direction": "String!",
+      "entry": "semantic_graph_entry_input!",
+      "lens": "String",
+      "page_size": "Int!",
+      "page_token": "String",
+      "planes": "[String!]"
      }
     },
     "solar": {
@@ -1832,6 +1871,37 @@
     "value": "semantic_value_input!"
    }
   },
+  "semantic_element_owner": {
+   "kind": "object",
+   "fields": {
+    "contract": {
+     "type": "String"
+    },
+    "kind": {
+     "type": "String!"
+    },
+    "pack": {
+     "type": "semantic_pack_ref"
+    },
+    "repository": {
+     "type": "String"
+    }
+   }
+  },
+  "semantic_element_ref": {
+   "kind": "object",
+   "fields": {
+    "id": {
+     "type": "String!"
+    },
+    "owner": {
+     "type": "semantic_element_owner!"
+    },
+    "version": {
+     "type": "String!"
+    }
+   }
+  },
   "semantic_evaluated_fact": {
    "kind": "object",
    "fields": {
@@ -2056,6 +2126,38 @@
     }
    }
   },
+  "semantic_graph_element_owner_input": {
+   "kind": "input_object",
+   "input_fields": {
+    "contract": "String",
+    "kind": "String!",
+    "pack": "semantic_graph_pack_ref_input",
+    "repository": "String"
+   }
+  },
+  "semantic_graph_element_ref_input": {
+   "kind": "input_object",
+   "input_fields": {
+    "id": "String!",
+    "owner": "semantic_graph_element_owner_input!",
+    "version": "String!"
+   }
+  },
+  "semantic_graph_entry_input": {
+   "kind": "input_object",
+   "input_fields": {
+    "kind": "String!",
+    "lens": "String",
+    "resource": "String"
+   }
+  },
+  "semantic_graph_pack_ref_input": {
+   "kind": "input_object",
+   "input_fields": {
+    "id": "String!",
+    "version": "String!"
+   }
+  },
   "semantic_identity_link": {
    "kind": "object",
    "fields": {
@@ -2248,6 +2350,12 @@
     "reason": {
      "type": "String"
     },
+    "relations": {
+     "type": "[semantic_relation_key!]"
+    },
+    "resources": {
+     "type": "[String!]"
+    },
     "source_keys": {
      "type": "[semantic_fact_key!]!"
     }
@@ -2258,6 +2366,9 @@
    "fields": {
     "kernel_version": {
      "type": "String!"
+    },
+    "lens": {
+     "type": "String"
     },
     "mapping_revision": {
      "type": "String!"
@@ -2376,7 +2487,7 @@
      "type": "String!"
     },
     "definition": {
-     "type": "semantic_definition_ref!"
+     "type": "semantic_element_ref!"
     },
     "origin": {
      "type": "semantic_origin_ref!"
@@ -2405,7 +2516,7 @@
      "type": "String!"
     },
     "definition": {
-     "type": "semantic_definition_ref!"
+     "type": "semantic_element_ref!"
     },
     "from": {
      "type": "String!"
@@ -2417,6 +2528,20 @@
      "type": "String!"
     },
     "state": {
+     "type": "String!"
+    },
+    "to": {
+     "type": "String!"
+    }
+   }
+  },
+  "semantic_relation_key": {
+   "kind": "object",
+   "fields": {
+    "definition": {
+     "type": "semantic_element_ref!"
+    },
+    "from": {
      "type": "String!"
     },
     "to": {
@@ -2809,6 +2934,9 @@
     },
     "quantity": {
      "type": "semantic_quantity"
+    },
+    "records": {
+     "type": "[[semantic_typed_field!]!]"
     },
     "symbol": {
      "type": "semantic_symbol"

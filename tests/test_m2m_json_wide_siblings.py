@@ -129,4 +129,4 @@ def test_pv_client_accepts_existing_schema_with_wide_context(form):
     fact = snapshot.facts[0]
     assert fact.fact_id == "pv.energy.active_export_total"
     assert fact.unit == "Wh"
-    assert str(fact.value) == "9.007199254740993E+16"
+    assert str(fact.value) == "90071992547409930"

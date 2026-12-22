@@ -1,62 +1,61 @@
-"""One asset is one Home Assistant device across the M2M and shared paths.
+"""One equipment resource is one Home Assistant device for every consumer.
 
 Every case drives the real sensor platform setup with synthetic coordinators:
-the PV, Storage and EVSE consumers are fakes carrying an ``asset_ref`` and one
-descriptor of their own coordinator-data type, and the shared path runs through
-the real ``SemanticSnapshotCoordinator`` as ``test_semantic_snapshot_sensors``
-does. Each device is compared on all four fields it reports: identifiers,
-manufacturer, model and name.
+the PV, Storage and EVSE consumers are fakes with one descriptor of their own
+coordinator-data type, and the shared path runs through the real
+``SemanticSnapshotCoordinator`` as ``test_semantic_snapshot_sensors`` does.
 """
 
 from __future__ import annotations
 
 import asyncio
 import itertools
-import sys
-from copy import deepcopy
 
 import pytest
 
 from test_sensor import _FakeCoordinator, _FakeEntry, _FakeHass, sensor_platform
 from test_semantic_snapshot_sensors import _as_asset, readable, refresh, setup, shared
 from custom_components.helianthus import evse_m2m, pv_m2m, storage_m2m
-from custom_components.helianthus.semantic_snapshot_sensors import (
-    semantic_device_identifier,
-    semantic_device_model,
-    semantic_unique_id,
-)
+from homeassistant.helpers import device_registry
 
 ENTRY_ID = "entry-1"
-ASSET = "asset:hybrid-01"
-METER_ENERGY = ("infrastructure", "1.0.0", "infrastructure.energy.import",
-                "infrastructure.dimension.meter", "unit.kilowatt_hour")
+ASSET = "asset:hybrid"
+INVERTER = "resource:inverter"
+PACK = "resource:pack"
 
-# Today's per-consumer device metadata, pinned literally: (runtime key,
-# identifier builder, entity class name, model, name, descriptor fact).
+# runtime key, entity class name, descriptor type, coordinator-data type, first and later fact
 CONSUMERS = {
-    "pv": ("pv_m2m_coordinator", pv_m2m.build_pv_device_identifier,
-           "HelianthusPVM2MSensor", "Canonical PV Asset", "Solar PV",
+    "pv": ("pv_m2m_coordinator", "HelianthusPVM2MSensor",
            pv_m2m.PVM2MDescriptor, pv_m2m.PVM2MCoordinatorData,
            "pv.ac.power.active", "pv.energy.active_export_total"),
-    "storage": ("storage_m2m_coordinator", storage_m2m.build_storage_device_identifier,
-                "HelianthusStorageM2MSensor", "Canonical Electrical Storage",
-                "Electrical Storage",
+    "storage": ("storage_m2m_coordinator", "HelianthusStorageM2MSensor",
                 storage_m2m.StorageM2MDescriptor, storage_m2m.StorageM2MCoordinatorData,
                 "storage.state.soc", "storage.pack.voltage"),
-    "evse": ("evse_m2m_coordinator", evse_m2m.build_evse_device_identifier,
-             "HelianthusEVSEM2MSensor", "Canonical EVSE Current Limits", "EVSE",
+    "evse": ("evse_m2m_coordinator", "HelianthusEVSEM2MSensor",
              evse_m2m.EVSEM2MDescriptor, evse_m2m.EVSEM2MCoordinatorData,
-             "evse.limit.allocated_current", "evse.limit.offered_current"),
+             "evse.limit.allocated_current", "evse.limit.configured_current"),
+}
+DEVICES = {
+    "pv": {"identifiers": {("helianthus", "resource|entry-1|resource%3Ainverter")},
+           "manufacturer": "Helianthus", "model": "Inverter", "name": "Inverter resource:inverter"},
+    "storage": {"identifiers": {("helianthus", "resource|entry-1|resource%3Apack")},
+                "manufacturer": "Helianthus", "model": "Battery pack", "name": "Battery pack resource:pack"},
+    "evse": {"identifiers": {evse_m2m.build_evse_device_identifier(ENTRY_ID, ASSET)},
+             "manufacturer": "Helianthus", "model": "Canonical EVSE Current Limits", "name": "EVSE"},
+}
+# Elements of the same two resources that no M2M consumer serves.
+SHARED_ROWS = {
+    "pv": ("pv", "1.0.0", "pv.dc.aggregate_power", "pv.dimension.inverter", "unit.watt"),
+    "storage": ("storage", "1.1.0", "storage.pack.power", "storage.dimension.pack", "unit.watt"),
 }
 
 
 class _M2MCoordinator(_FakeCoordinator):
-    """A consumer coordinator bound to one asset, with one known descriptor."""
+    """A consumer coordinator bound to one asset."""
 
-    def __init__(self, family: str, asset_ref: str, fact_ids=None) -> None:
-        super().__init__(_data(family, *(CONSUMERS[family][7:8] if fact_ids is None else fact_ids)))
-        self.family = family
-        self.asset_ref = asset_ref
+    def __init__(self, family: str, *fact_ids: str) -> None:
+        super().__init__(_data(family, *fact_ids))
+        self.asset_ref = ASSET
         self.callback = None
 
     def async_add_listener(self, callback):  # noqa: ANN001, ANN201
@@ -66,27 +65,29 @@ class _M2MCoordinator(_FakeCoordinator):
 
 
 def _descriptor(family: str, fact_id: str):
-    return CONSUMERS[family][5](
-        fact_id=fact_id,
-        dimension=("scope", "total"),
-        unique_id=f"{ENTRY_ID}-{family}-{fact_id.replace('.', '-')}",
-    )
+    unique_id = f"{ENTRY_ID}|{family}|{fact_id}"
+    if family == "pv":
+        subject = "resource:system" if fact_id == "pv.energy.active_export_total" else INVERTER
+        return pv_m2m.PVM2MDescriptor(fact_id, ("scope", "total"), subject, INVERTER, unique_id)
+    dimension = ("pack", PACK) if family == "storage" else ("connector", "connector-1")
+    return CONSUMERS[family][2](fact_id, dimension, unique_id)
 
 
 def _data(family: str, *fact_ids: str):
-    return CONSUMERS[family][6](
+    return CONSUMERS[family][3](
         descriptors=tuple(_descriptor(family, fact_id) for fact_id in fact_ids),
         facts={}, source_available=True, error=None)
 
 
-def _expected(family: str, asset_ref: str = ASSET) -> dict:
-    _, build, _, model, name = CONSUMERS[family][:5]
-    return {"identifiers": {build(ENTRY_ID, asset_ref)}, "manufacturer": "Helianthus",
-            "model": model, "name": name}
+def _runtime(families, *, empty: bool = False) -> dict:
+    return {CONSUMERS[family][0]: _M2MCoordinator(family, *(() if empty else CONSUMERS[family][4:5]))
+            for family in families}
 
 
-def _runtime(families, asset_ref: str = ASSET) -> dict:
-    return {CONSUMERS[family][0]: _M2MCoordinator(family, asset_ref) for family in families}
+def _record(family: str) -> dict:
+    record = _as_asset(readable(*SHARED_ROWS[family]), f"asset:{family}",
+                       resource={"pv": INVERTER, "storage": PACK}[family])
+    return record
 
 
 def _run(runtime: dict, records=()):
@@ -101,189 +102,93 @@ def _run(runtime: dict, records=()):
     return entities
 
 
-def _m2m(entities, family: str | None = None):
-    names = [CONSUMERS[family][2]] if family else [c[2] for c in CONSUMERS.values()]
-    classes = tuple(getattr(sensor_platform, name) for name in names)
-    return [e for e in entities if isinstance(e, classes)]
+def _owners(entities) -> list[tuple[str, str, dict]]:
+    """Return (path, family of the resource, device) of every semantic entity."""
+    rows = []
+    for entity in entities:
+        for family, (_, name, *_rest) in CONSUMERS.items():
+            if isinstance(entity, getattr(sensor_platform, name)):
+                rows.append((family, family, dict(entity.device_info)))
+    for entity in shared(entities):
+        family = next(f for f, row in SHARED_ROWS.items() if row[2] == entity.descriptor.fact_id)
+        rows.append(("shared", family, dict(entity.device_info)))
+    return rows
 
 
-def _devices(entities) -> list[dict]:
-    return [dict(e.device_info) for e in entities]
+@pytest.mark.parametrize("family", list(CONSUMERS))
+def test_each_consumer_reports_the_device_of_its_equipment(family):
+    assert _owners(_run(_runtime((family,)))) == [(family, family, DEVICES[family])]
 
 
-def _meter():
-    return _as_asset(readable(*METER_ENERGY), ASSET)
+def test_one_asset_with_two_equipment_resources_is_two_devices():
+    owners = _owners(_run(_runtime(("pv", "storage"))))
+    assert [device for _, _, device in owners] == [DEVICES["pv"], DEVICES["storage"]]
 
 
-def _assert_one_device(entities, expected: dict) -> None:
-    assert entities
-    devices = _devices(entities)
-    assert all(device == expected for device in devices), devices
-
-
-def test_a_pv_and_storage_on_one_asset_report_the_pv_device():
-    entities = _run(_runtime(("pv", "storage")))
-    assert len(_m2m(entities, "pv")) == len(_m2m(entities, "storage")) == 1
-    _assert_one_device(_m2m(entities), _expected("pv"))
-
-
-def test_b_storage_and_evse_on_one_asset_report_the_storage_device():
-    entities = _run(_runtime(("storage", "evse")))
-    assert len(_m2m(entities, "storage")) == len(_m2m(entities, "evse")) == 1
-    _assert_one_device(_m2m(entities), _expected("storage"))
-
-
-def test_c_three_consumers_and_the_shared_path_report_the_pv_device():
-    entities = _run(_runtime(("pv", "storage", "evse")), [_meter()])
-    assert [len(_m2m(entities, family)) for family in CONSUMERS] == [1, 1, 1]
-    assert [e.descriptor.fact_id for e in shared(entities)] == ["infrastructure.energy.import"]
-    _assert_one_device(_m2m(entities) + shared(entities), _expected("pv"))
-
-
-def test_d_evse_only_asset_shares_the_evse_device_with_shared_entities():
-    entities = _run(_runtime(("evse",)), [_meter()])
-    assert len(shared(entities)) == 1 and len(_m2m(entities, "evse")) == 1
-    _assert_one_device(_m2m(entities) + shared(entities), _expected("evse"))
-
-
-def _withheld(record: dict) -> dict:
-    record = deepcopy(record)
-    record["evaluation"]["facts"][0].update(effective_availability="unavailable")
-    return record
-
-
-def _path(entity) -> str | None:
-    """The path that created ``entity``: a consumer, ``shared``, or None (not the asset's)."""
-    if shared([entity]):
-        return "shared"
-    return next((family for family in CONSUMERS if _m2m([entity], family)), None)
-
-
-def _asset_entities(entities) -> list:
-    return [entity for entity in entities if _path(entity)]
+@pytest.mark.parametrize("family", list(SHARED_ROWS))
+def test_a_shared_entity_reports_the_same_device_as_the_consumer_of_its_resource(family):
+    owners = _owners(_run(_runtime((family,)), [_record(family)]))
+    assert sorted(path for path, _, _ in owners) == sorted((family, "shared"))
+    assert all(device == DEVICES[family] for _, _, device in owners)
 
 
 @pytest.mark.parametrize("order", list(itertools.permutations((*CONSUMERS, "shared"))),
                          ids=lambda order: "-".join(order))
-def test_e_setup_order_of_the_paths_never_changes_the_owner(order):
-    # Every path starts with nothing to show; each then sets up its entity in
-    # ``order``: a consumer through its own listener, the shared path through
-    # a coordinator refresh.
-    runtime = {CONSUMERS[family][0]: _M2MCoordinator(family, ASSET, fact_ids=())
-               for family in CONSUMERS}
-    meter = _meter()
-    client, coordinator, _, entities = setup([_withheld(meter)], runtime)
-    assert _asset_entities(entities) == []
+def test_setup_order_of_the_paths_never_changes_a_device(order):
+    runtime = _runtime(CONSUMERS, empty=True)
+    record = _record("pv")
+    withheld = _record("pv")
+    withheld["evaluation"]["facts"][0].update(effective_availability="unavailable")
+    client, coordinator, _, entities = setup([withheld], runtime)
+    assert _owners(entities) == []
     for path in order:
         if path == "shared":
-            client.payload = {"semantic_snapshot": {"assets": [meter]}}
+            client.payload = {"semantic_snapshot": {"assets": [record]}}
             refresh(coordinator)
         else:
             consumer = runtime[CONSUMERS[path][0]]
-            consumer.data = _data(path, CONSUMERS[path][7])
+            consumer.data = _data(path, CONSUMERS[path][4])
             consumer.callback()
-    created = _asset_entities(entities)
-    assert [_path(entity) for entity in created] == list(order)
-    _assert_one_device(created, _expected("pv"))
+    owners = _owners(entities)
+    assert sorted(path for path, _, _ in owners) == sorted(order)
+    assert all(device == DEVICES[family] for _, family, device in owners)
 
 
-@pytest.mark.parametrize("family", list(CONSUMERS))
-def test_f_single_consumer_asset_keeps_its_device(family):
-    asset_ref = f"asset:{family}-01"
-    entities = _run(_runtime((family,), asset_ref))
-    _, build, _, model, name = CONSUMERS[family][:5]
-    _assert_one_device(_m2m(entities), {
-        "identifiers": {build(ENTRY_ID, asset_ref)}, "manufacturer": "Helianthus",
-        "model": model, "name": name})
-
-
-def test_f_shared_only_asset_keeps_its_device():
-    record = _meter()
-    entities = _run({}, [record])
-    assert semantic_device_model(record) == "Meter"
-    _assert_one_device(shared(entities), {
-        "identifiers": {semantic_device_identifier(ENTRY_ID, ASSET)},
-        "manufacturer": "Helianthus", "model": "Meter", "name": ASSET})
-
-
-def test_c_other_assets_keep_their_own_devices_beside_a_bound_one():
-    other = _as_asset(readable(*METER_ENERGY), "asset:meter-02")
-    entities = _run(_runtime(("pv", "storage", "evse")), [_meter(), other])
-    devices = {e._asset_id: dict(e.device_info) for e in shared(entities)}
-    assert devices["asset:meter-02"] == {
-        "identifiers": {semantic_device_identifier(ENTRY_ID, "asset:meter-02")},
-        "manufacturer": "Helianthus", "model": "Meter", "name": "asset:meter-02"}
-    assert devices[ASSET] == _expected("pv")
-
-
-def _unique_ids(entities) -> set[str]:
-    ids = set()
-    for entity in _m2m(entities):
-        assert entity._attr_unique_id == entity._descriptor.unique_id
-        ids.add(entity._attr_unique_id)
-    for entity in shared(entities):
-        assert entity._attr_unique_id == semantic_unique_id(
-            ENTRY_ID, entity._asset_id, entity._key)
-        ids.add(entity._attr_unique_id)
-    return ids
-
-
-def test_g_unique_ids_do_not_depend_on_how_many_consumers_bind_the_asset():
-    single = set()
-    for family in CONSUMERS:
-        single |= _unique_ids(_run(_runtime((family,)), [_meter()]))
-    several = _unique_ids(_run(_runtime(("pv", "storage", "evse")), [_meter()]))
-    assert several == single
-    assert len(several) == 4
-
-
-def test_entities_added_later_by_a_consumer_listener_report_the_owner_device():
-    runtime = _runtime(("pv", "storage", "evse"))
+def test_entities_added_later_join_the_device_of_their_equipment():
+    runtime = _runtime(CONSUMERS)
     entities = _run(runtime)
-    for family in ("storage", "evse"):
-        coordinator = runtime[CONSUMERS[family][0]]
-        coordinator.data = _data(family, *CONSUMERS[family][7:9])
-        coordinator.callback()
-    added = [e for e in _m2m(entities)
-             if e._descriptor.fact_id in {"storage.pack.voltage", "evse.limit.offered_current"}]
-    assert len(added) == 2
-    _assert_one_device(_m2m(entities), _expected("pv"))
+    for family, (key, _, _, _, first, later) in CONSUMERS.items():
+        runtime[key].data = _data(family, first, later)
+        runtime[key].callback()
+    owners = _owners(entities)
+    assert len(owners) == 6
+    assert all(device == DEVICES[family] for _, family, device in owners)
 
 
-class _RegistryRecorder:
-    """Fails the test on any registry use: the platform writes no registry row."""
+def test_identities_do_not_depend_on_which_consumers_are_set_up():
+    def observe(families):
+        entities = _run(_runtime(families), [_record("pv"), _record("storage")])
+        return {e._attr_unique_id: dict(e.device_info) for e in entities
+                if isinstance(e, tuple(getattr(sensor_platform, c[1]) for c in CONSUMERS.values()))
+                or shared([e])}
 
-    def __init__(self, calls: list) -> None:
-        self._calls = calls
+    every = observe(CONSUMERS)
+    assert len(every) == 5
+    for families in (("pv",), ("storage",), ("evse",), ()):
+        some = observe(families)
+        assert len(some) == 2 + len(families)
+        assert some.items() <= every.items()
 
-    def __getattr__(self, name: str):
-        def record(*args, **kwargs):
-            self._calls.append(name)
-        return record
 
-
-def test_reload_without_the_owning_path_moves_entities_to_the_next_owner_and_back(monkeypatch):
+def test_only_the_shared_path_registers_devices_and_only_by_creating_them(monkeypatch):
     calls: list[str] = []
-    for module in ("homeassistant.helpers.device_registry",
-                   "homeassistant.helpers.entity_registry"):
-        if module in sys.modules:
-            monkeypatch.setattr(sys.modules[module], "async_get",
-                                lambda hass: _RegistryRecorder(calls), raising=False)
 
-    def reload(families):
-        runtime = {key: None for key, *_ in CONSUMERS.values()}
-        runtime.update(_runtime(families))
-        entities = _asset_entities(_run(runtime, [_meter()]))
-        return entities, {e._attr_unique_id: _path(e) for e in entities}
+    class Recorder:
+        def __getattr__(self, name):
+            return lambda *args, **kwargs: calls.append(name)
 
-    # PV owns the asset; then the PV path is disabled and the entry reloads.
-    enabled, enabled_ids = reload(("pv", "storage", "evse"))
-    _assert_one_device(enabled, _expected("pv"))
-    disabled, disabled_ids = reload(("storage", "evse"))
-    _assert_one_device(disabled, _expected("storage"))
-    assert disabled_ids == {uid: path for uid, path in enabled_ids.items() if path != "pv"}
-    # Re-enabling the PV path moves every entity back to the PV device.
-    restored, restored_ids = reload(("pv", "storage", "evse"))
-    _assert_one_device(restored, _expected("pv"))
-    assert restored_ids == enabled_ids
+    monkeypatch.setattr(device_registry, "async_get", lambda hass: Recorder())
+    _run(_runtime(CONSUMERS))
     assert calls == []
+    _run(_runtime(CONSUMERS), [_record("pv")])
+    assert set(calls) == {"async_get_or_create"}

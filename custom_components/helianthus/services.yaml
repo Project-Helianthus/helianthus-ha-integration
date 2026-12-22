@@ -255,3 +255,126 @@ eebus_admin_untrust_partner:
       selector:
         text: {}
   # response: state_revision: number, outcome: text, replayed: boolean
+list_resources:
+  name: List semantic resources
+  description: List the resources of one served cut, one page at a time.
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: helianthus
+    kind:
+      required: false
+      selector:
+        text: {}
+    plane:
+      required: false
+      selector:
+        select:
+          options: [physical, energy, hydraulic, control, diagnostic, provenance]
+    cut_id:
+      required: false
+      selector:
+        text: {}
+    page_token:
+      required: false
+      selector:
+        text: {}
+  # response: the served resource page, or error: object
+traverse:
+  name: Traverse semantic relations
+  description: Follow the coherent relations from an entry point, one page at a time.
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: helianthus
+    entry:
+      required: true
+      example: '{"kind": "lens_roots"}'
+      selector:
+        object: {}
+    direction:
+      required: true
+      selector:
+        select:
+          options: [outgoing, incoming, both]
+    depth:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 32
+          mode: box
+    lens:
+      required: false
+      selector:
+        text: {}
+    planes:
+      required: false
+      selector:
+        object: {}
+    definitions:
+      required: false
+      selector:
+        object: {}
+    cut_id:
+      required: false
+      selector:
+        text: {}
+    page_token:
+      required: false
+      selector:
+        text: {}
+  # response: the served traversal page, or error: object
+get_lens:
+  name: Read a semantic lens
+  description: Read the result of one lens, one page at a time.
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: helianthus
+    lens:
+      required: true
+      selector:
+        text: {}
+    entry:
+      required: true
+      example: '{"kind": "lens_roots"}'
+      selector:
+        object: {}
+    direction:
+      required: true
+      selector:
+        select:
+          options: [outgoing, incoming, both]
+    depth:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 32
+          mode: box
+    cut_id:
+      required: false
+      selector:
+        text: {}
+    page_token:
+      required: false
+      selector:
+        text: {}
+  # response: the served lens result, or error: object
+get_element_catalog:
+  name: Read the semantic element catalog
+  description: Read the catalog of elements, planes and lenses that the gateway serves.
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: helianthus
+  # response: the served catalog, or error: object

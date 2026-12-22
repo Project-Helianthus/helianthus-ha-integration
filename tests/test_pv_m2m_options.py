@@ -409,3 +409,15 @@ def test_strings_label_client_credentials_optional_for_all_consumers() -> None:
     for family in ("pv", "storage", "evse"):
         for field in ("client_cert_file", "client_key_file"):
             assert "optional" in labels[f"{family}_m2m_{field}"]
+
+
+@pytest.mark.parametrize("finish", [False, True], ids=["settings", "eebus-finish"])
+def test_saving_the_options_keeps_the_descriptors_of_every_consumer(finish) -> None:
+    descriptors = {
+        f"{family}_m2m_descriptors": {"schema_version": 1, "descriptors": [{"unique_id": f"synthetic-{family}"}]}
+        for family in ("pv", "storage", "evse")
+    }
+    flow = HelianthusOptionsFlow(SimpleNamespace(options=dict(descriptors)))
+    result = asyncio.run(flow.async_step_eebus_finish() if finish else flow.async_step_settings({"scan_interval": 41}))
+    assert result["type"] == "create_entry"
+    assert descriptors.items() <= result["data"].items()

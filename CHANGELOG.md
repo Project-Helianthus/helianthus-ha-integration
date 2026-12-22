@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The integration finds every resource that the gateway promotes and creates
+  its device and sensors without an option. The Semantic Asset IDs option and
+  its preview are removed. PV and storage entities belong to the device of
+  their inverter or battery pack, and the equipment that contains a device is
+  its parent. PV, storage and shared semantic entities have new unique IDs and
+  device identifiers; the old registry entries are not migrated. Units shown
+  and statistics classes do not change. The actions
+  `helianthus.list_resources`, `helianthus.traverse`, `helianthus.get_lens` and
+  `helianthus.get_element_catalog` return the served graph, and the diagnostics
+  download contains its newest cut.
+
 - PV and storage sensors remain available through setup and refresh when a
   sibling reading is missing, malformed, or in the wrong wire unit. The
   affected sensor resumes reporting under the same entity ID when a valid

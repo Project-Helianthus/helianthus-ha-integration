@@ -20,6 +20,7 @@ from .device_ids import (
 )
 from .asset_device import AssetDevice
 from .pv_m2m import (
+    PV_ELEMENT_IDS,
     PVM2MDescriptor,
     PVM2MFact,
 )
@@ -32,6 +33,7 @@ from .evse_m2m import (
     EVSEM2MFact,
 )
 from .sensor_descriptors import (
+    element_translation,
     ADAPTER_INFO_FIELDS,
     ADAPTER_STATUS_FIELDS,
     BOILER_DIAGNOSTICS_SENSOR_FIELDS,
@@ -1228,8 +1230,8 @@ class HelianthusPVM2MSensor(CoordinatorEntity, SensorEntity):
         self._descriptor = descriptor
         self._device = device
         self._attr_unique_id = descriptor.unique_id
-        dimension = f"{descriptor.dimension[0]} {descriptor.dimension[1]}"
-        self._attr_name = f"{descriptor.fact_id.removeprefix('pv.').replace('.', ' ').replace('_', ' ').title()} {dimension}"
+        self._attr_translation_key, self._attr_translation_placeholders = element_translation(
+            PV_ELEMENT_IDS[descriptor.fact_id], descriptor.dimension[1])
         fact = self._fact()
         unit = fact.unit if fact is not None else _pv_expected_unit(descriptor.fact_id)
         device_class, native_unit, state_class = _pv_sensor_metadata(
@@ -1330,7 +1332,8 @@ class HelianthusStorageM2MSensor(CoordinatorEntity, SensorEntity):
         self._descriptor = descriptor
         self._device = device
         self._attr_unique_id = descriptor.unique_id
-        self._attr_name = descriptor.fact_id.removeprefix("storage.").replace(".", " ").replace("_", " ").title()
+        self._attr_translation_key, self._attr_translation_placeholders = element_translation(
+            descriptor.fact_id, None)
         fact = self._fact()
         device_class, unit, state_class = _storage_sensor_metadata(descriptor.fact_id, fact.unit if fact else None)
         if device_class is not None:
@@ -1400,11 +1403,8 @@ class HelianthusEVSEM2MSensor(CoordinatorEntity, SensorEntity):
         self._entry_id, self._asset_ref, self._descriptor = entry_id, asset_ref, descriptor
         self._device = device
         self._attr_unique_id = descriptor.unique_id
-        label = descriptor.fact_id.removeprefix("evse.limit.").replace("_", " ").title()
-        if descriptor.fact_id == "evse.limit.allocated_current":
-            dimension = descriptor.dimension[0].replace("_", " ").title()
-            label = f"{label} ({dimension}: {descriptor.dimension[1]})"
-        self._attr_name = label
+        self._attr_translation_key, self._attr_translation_placeholders = element_translation(
+            descriptor.fact_id, descriptor.dimension[1])
 
     def _fact(self) -> EVSEM2MFact | None:
         facts = getattr(self.coordinator.data, "facts", {})

@@ -92,27 +92,35 @@ remains Ah without a `total_increasing` state class: SemReg explicitly retains
 counter reset/wrap continuity as native evidence. This integration has no
 native Modbus/Growatt query, fallback, dual publication, control, or write path.
 
-## Shared semantic snapshot sensors
+## Semantic resource discovery
 
-The shared semantic snapshot path creates read-only sensors for the PV, Storage,
-Infrastructure and EVSE packs from a static descriptor table, using exact decimal
-scaling from each quantity's unit and exponent. It uses only the ordinary
-`semanticSnapshot` GraphQL root; there is no native operation, fallback, control
-or write path.
+The integration lists the resources that the gateway promotes and creates their
+devices and read-only sensors without any selection in the options. One
+equipment resource is one device, and the equipment that contains it is its
+parent device. A resource that appears later gets its entities at the next
+update.
 
-An entity is created only after its first admitted reading (qualified, promoted,
-source-admitted and pack-valid) and is then kept. Identity is the config entry,
-opaque asset ID, pack ID, pack version, fact ID and typed dimensions in
-canonical order, joined with a fixed separator; labels and positions never
-contribute. Facts already exposed by the existing PV, Storage and EVSE consumers
-create no duplicate entity until the explicit migration.
+A sensor is created at its first admitted reading and is then kept. Its unique
+ID contains the config entry, the resource, the element and the typed
+qualifiers. Units are converted once from SI to the display unit. A withheld or
+invalid reading makes only its own entity unavailable. Zero and false are real
+values. There is no native fallback, control or write on this path.
 
-Zero and false are real values. Withheld readings, loss, a failed refresh or an
-unsupported root make the entity unavailable without changing its identity.
-The path is enabled per config entry by the `semantic_asset_ids` key in the
-options settings form; without it nothing is created. The production gateway answers
-unavailable until its provider wiring lands, so no entities appear there yet.
-See [docs/semantic-snapshot-consumer.md](docs/semantic-snapshot-consumer.md).
+See [docs/semantic-graph-consumer.md](docs/semantic-graph-consumer.md) for the
+reads, devices, identities and conversions.
+
+## Semantic graph actions
+
+Four actions return what the gateway serves, as a response only:
+
+- `helianthus.list_resources`: the resources of one cut.
+- `helianthus.traverse`: the relations from an entry point.
+- `helianthus.get_lens`: the resources and facts of one lens.
+- `helianthus.get_element_catalog`: the elements, resource kinds and lenses.
+
+Each action needs `config_entry_id`. A refused read returns an `error` object
+with a stable code. See [the actions](docs/semantic-graph-consumer.md#actions)
+for the fields and an example.
 
 ## SemReg EVSE current limits
 
@@ -136,11 +144,13 @@ does not perform acquisition, credential, device, or Home Assistant actions.
 ## Diagnostics download
 
 The config entry offers Home Assistant's diagnostics download. On request it
-sends one GraphQL read for the gateway's bus observability summary
+sends one GraphQL read per served semantic lens and one read for the gateway's bus observability summary
 (`bus_summary`: status, counters and bounded-list counts), `watch_summary`,
 `fm5_interpretation`, `vaillant_regulator_capability`, `daemon_status` and
 `adapter_status`, and adds each coordinator's last update state (success and
-the error type, never its message). Bus message items, periodicity items and
+the error type, never its message). The `semantic_graph` section gives the
+newest cut, its completeness, the assets it does not include with their reasons,
+the catalog digest and the number of resources of each lens. Bus message items, periodicity items and
 identification evidence are never requested; the download polls nothing,
 creates no entity and triggers no reload. A failed read appears as an error
 entry. The host, host aliases, instance GUID, serial numbers, MAC addresses
@@ -267,11 +277,9 @@ Manual setup verifies `gatewayIdentity.instanceGuid` before the entry is created
 
 Options flow fields. Saved options prefill the form; these defaults apply to a fresh
 entry. Required fields have defaults; optional fields may be omitted.
-`semantic_asset_ids` also falls back to config-entry data when no options selection exists.
 
 | Form | Field | Presence | Fresh default |
 |---|---|---|---|
-| `options/settings` | `semantic_asset_ids` | optional | `[]` |
 | `options/settings` | `scan_interval` | required | `60` |
 | `options/settings` | `use_subscriptions` | required | `true` |
 | `options/settings` | `zone_schedule_helpers` | optional | `""` |
@@ -529,8 +537,7 @@ python3 scripts/ha_inventory_verifier.py \
 - [parity artifact metadata](docs/parity-artifact-metadata.md)
 - [physical model metadata contract](docs/physical-model-metadata-contract.md)
 - [releasing](docs/releasing.md)
-- [semantic asset options preview](docs/semantic-asset-options-preview.md)
-- [semantic asset selection options](docs/semantic-asset-selection-options.md)
+- [semantic graph consumer](docs/semantic-graph-consumer.md)
 - [semantic migration plan](docs/semantic-migration-plan.md)
 - [semantic migration transaction](docs/semantic-migration-transaction.md)
 - [semantic snapshot consumer](docs/semantic-snapshot-consumer.md)

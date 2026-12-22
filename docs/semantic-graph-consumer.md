@@ -1,0 +1,159 @@
+# Semantic graph consumer
+
+The integration finds every promoted resource by itself. It reads the
+gateway's resource graph, creates one Home Assistant device per equipment
+resource, and creates one sensor per admitted reading. No option selects
+assets. The typed detail read is described in the
+[semantic snapshot consumer](semantic-snapshot-consumer.md). The API contract
+is in the [Helianthus docs](https://github.com/Project-Helianthus/helianthus-docs/tree/main/api).
+
+## Reads of one update
+
+| Read | GraphQL root | Use |
+| --- | --- | --- |
+| Resource listing | `semantic_resources` | Every page of one cut. Gives the resources, the member assets and the assets the cut does not include, each with its reason. |
+| Element catalog | `semantic_element_catalog` | Read again only when the listing names another catalog digest. Gives the elements, resource kinds and lenses. |
+| Equipment composition | `semantic_lens` with `lens.equipment_composition` | Gives the devices and the parent of each device. |
+| Asset detail | `semantic_snapshot` | The facts of the member assets, at most 32 assets in one request. |
+
+All documents of one update must name the same cut and the same catalog digest.
+A document that names another one fails the update, and the previous state
+stays. A resource that appears in a later cut gets its entities at that update,
+without an option change and without a reload.
+
+The decoders are strict. An unknown member, a wrong type, a duplicate ID or a
+broken reference fails the document with an error that names the member. A lens
+result without resources is valid. When the recorded schema omits one of the
+four roots, the consumer is unsupported for this connection. It logs one
+warning and stops polling.
+
+An asset that the cut does not include has unavailable entities. Their
+`unavailable_reason` attribute gives the reason from the listing or from the
+detail read.
+
+## Devices
+
+One equipment resource is one device. The device identifier contains the config
+entry ID and the resource ID. The model comes from the resource kind.
+
+- A component, such as a phase, has no device. Its entities belong to the
+  device of its equipment, and their names contain the slot of the component.
+- `via_device` is the equipment that contains this equipment in the
+  equipment-composition lens. Only a qualified, coherent `contains` relation
+  counts. Equipment without exactly one such parent has no `via_device`.
+- Equipment without a reading is still registered, so that its children can
+  refer to it.
+- A component whose equipment is not in the lens result gets no entity.
+
+The PV and storage M2M entities use the same device identifiers. The EVSE M2M
+reply contains no graph resource, so the EVSE M2M entities keep the device of
+their configured asset.
+
+## Entity identity
+
+The unique ID contains, in this order: the config entry ID, the resource ID,
+the element ID, and each qualifier ID with its typed value. The qualifiers are
+sorted by ID. Each part is percent-escaped, and the parts are joined with `|`.
+
+The pack version, the observing asset, the source, the value and the display
+name are not part of the identity. Two sources that report the same element of
+the same resource share one entity. A new pack version keeps the entity. A
+replaced resource has a new resource ID and gets new entities.
+
+The integration does not change old registry entries. An entity that an earlier
+release created under another unique ID stays in the registry as unavailable
+until it is removed or migrated outside the integration.
+
+## Units and classes
+
+The wire uses SI units. The element catalog gives the kind, unit, bounds and
+symbols of an element when it publishes field declarations. Otherwise the
+integration uses its static row of the element. `ha_class_map.py` contains only
+the display unit, device class and state class of Home Assistant.
+
+A promoted element without a row in that table still gets a sensor. It shows
+the wire number in the wire unit, without a device class or state class.
+
+| Wire | Display | Conversion |
+| --- | --- | --- |
+| Joule | kWh, or Wh for the PV M2M energy sensor | Divide by 3,600,000 or by 3,600 |
+| Kelvin | °C | Subtract 273.15 |
+| Ratio, for a percentage element | % | Multiply by 100 |
+| Ampere, volt, watt, hertz, ampere-hour | The same unit | None |
+
+### Declared losses
+
+- A conversion result with no finite decimal form is rounded to 12 decimal
+  places, half to even. All other results are exact.
+- A time value is shown in microseconds. The wire value has nanoseconds.
+- A list of symbols is shown as one text, joined with commas.
+- A boolean value is shown as `true` or `false` in a sensor.
+- A value of kind `records` has no entity. The typed detail read cannot select
+  its members.
+- Conflicting candidates are not shown. The entity is unavailable.
+- Energy counters use the state class `total`, because the contract does not
+  guarantee that a counter continues after a reset. The PV M2M energy sensor
+  keeps `total_increasing` and Wh, as before.
+
+## Admission
+
+An entity shows a value only when the fact has one candidate and no conflict,
+and the candidate is qualified, promoted, valid, fresh and available. Its
+source binding must be current. When the accepted source loses its value, the
+entity becomes unavailable. It does not show the value of another source.
+
+One invalid reading makes only its own entity unavailable.
+
+## Actions
+
+Four actions return the served graph records. They write nothing and return a
+response only. Each one needs `config_entry_id`.
+
+| Action | Required fields | Optional fields |
+| --- | --- | --- |
+| `helianthus.list_resources` | – | `kind`, `plane`, `cut_id`, `page_token` |
+| `helianthus.traverse` | `entry`, `direction`, `depth` | `lens`, `planes`, `definitions`, `cut_id`, `page_token` |
+| `helianthus.get_lens` | `lens`, `entry`, `direction`, `depth` | `cut_id`, `page_token` |
+| `helianthus.get_element_catalog` | – | – |
+
+Each call reads one page. To read the next page, give the `cut_id` and the page
+token of the reply. This example reads the equipment composition:
+
+```yaml
+action: helianthus.get_lens
+data:
+  config_entry_id: "0123456789abcdef"
+  lens: lens.equipment_composition
+  entry:
+    kind: lens_roots
+  direction: both
+  depth: 8
+response_variable: composition
+```
+
+The response is the served record without a change. A refused read returns
+`{"error": {"code": "..."}}` instead:
+
+| Code | Meaning |
+| --- | --- |
+| A gateway code | The gateway refused the read with this code. |
+| `INVALID_REPLY` | The reply did not pass the strict decoder. |
+| `UNAVAILABLE` | The gateway did not answer, or gave no code. |
+
+An entry that is not loaded raises a validation error.
+
+## Diagnostics download
+
+The `semantic_graph` section contains the newest cut ID, its completeness, the
+assets that it does not include with their reasons, the catalog digest, and the
+number of resources that each served lens reaches in that cut. A lens read that
+fails shows its error code. An entry without a cut shows `no cut`.
+
+## Current limits
+
+- Thermal and EVSE resources get entities when the gateway serves their graph.
+- Climate, hot water, schedules and the other eBUS entities keep their existing
+  readers and writes. The graph has no public link from a native eBUS zone or
+  circuit to a resource, and the gateway executes no semantic operation.
+- The behavior with a physical installation is Unknown. The tests use recorded
+  replies of the gateway and synthetic data.

@@ -35,7 +35,7 @@ def consumer(request):
             payload=storage_fixture._payload(asset_ref=asset, alternate_protocol=True),
             asset=asset,
             expected=[
-                (fact, ("pack", asset), value, unit)
+                (fact, ("pack", storage_fixture.PACK), value, unit)
                 for fact, value, unit in [
                     ("storage.state.soc", Decimal("7.5"), "%"),
                     ("storage.pack.voltage", Decimal("52"), "V"),

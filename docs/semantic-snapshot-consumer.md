@@ -13,7 +13,7 @@ or native semantics.
 | --- | --- |
 | Implemented client | The [ordinary GraphQL client](https://github.com/Project-Helianthus/helianthus-ha-integration/blob/main/custom_components/helianthus/graphql.py) sends queries and variables, returns `data`, and raises on GraphQL errors. It does not validate SemReg records or implement a shared-snapshot coordinator. |
 | Existing pack consumers | [PV](https://github.com/Project-Helianthus/helianthus-ha-integration/blob/main/custom_components/helianthus/pv_m2m.py), [Storage](https://github.com/Project-Helianthus/helianthus-ha-integration/blob/main/custom_components/helianthus/storage_m2m.py) and [EVSE](https://github.com/Project-Helianthus/helianthus-ha-integration/blob/main/custom_components/helianthus/evse_m2m.py) consume separate fixed machine-to-machine projections. Their parsers, endpoint configuration and selection rules are not the ordinary M07 contract. |
-| Initial shared-path rollout | Read-only PV, Storage, Infrastructure and EVSE sensors are created from the shared snapshot through a static descriptor table. They attach to the entry-owned coordinator through a deferred hook, are created only after a first admitted reading, and are enabled only for entries that configure `semantic_asset_ids`; an absent selection creates nothing. A fact already exposed by the existing PV, Storage or EVSE consumer creates no entity here only for the one asset that consumer is bound to; every other selected asset gets full descriptor coverage. Focused acceptance covers the sensors; the production gateway answers unavailable until its provider wiring lands. |
+| Shared-path sensors | Read-only sensors are created for every promoted element of every resource that the gateway lists. The entry-owned coordinator discovers the resources, attaches through a deferred hook after platform forwarding, and creates a sensor at its first admitted reading. No option selects assets. See the [semantic graph consumer](semantic-graph-consumer.md). A fact that the existing PV, Storage or EVSE consumer shows for its one bound asset creates no second entity. |
 | Full INT-15 | All-five-pack decoding, coherent refresh, recovery and integration acceptance remain pending; persistent identity is implemented for the three sensor packs. Existing pack tests are not shared-snapshot runtime parity evidence. |
 
 In the existing PV and Storage projections, a qualified fact whose candidate value
@@ -46,16 +46,16 @@ transition.
 
 ## One detached update
 
-1. Select 1–32 distinct opaque asset IDs, at most 256 UTF-8 bytes each, according
-   to M07. Preserve bytes: no trimming, case folding, locator interpretation or
-   model-based discovery. Select all five packs through the same root; pack
-   applicability comes from captured definitions, not the device family name.
-2. Issue one operation for a refresh batch. The server captures once, including
-   the bounded union of aliases. Do not assemble one update from independent
-   requests, pages or retries: each retry is a new complete attempt. A deployment
-   needing more assets uses independent refresh groups without a global revision
-   or cross-group atomicity claim. The complete shared view has M07's 4 MiB bound;
-   overflow is a whole-request failure, never a truncated success.
+1. Take the asset IDs from the resource listing of one cut. Preserve bytes: no
+   trimming, case folding, locator interpretation or model-based discovery.
+   Read all packs through the same root; pack applicability comes from captured
+   definitions, not the device family name.
+2. Send the asset IDs in requests of at most 32 distinct IDs, the limit of M07.
+   The server captures each request once, including the bounded union of
+   aliases. There is no global revision and no cross-request atomicity claim.
+   When one request fails, the whole update fails. The complete shared view has
+   M07's 4 MiB bound; overflow is a whole-request failure, never a truncated
+   success.
 3. Decode into detached immutable client state before publishing any entity
    update. Each selected asset must appear once, with either the complete
    readable wrapper or the explicit unavailable shape. Reject duplicate assets,
@@ -97,10 +97,10 @@ transition.
    selections, if consumed, with contract `helianthus.semantic.selection/v1`
    against the same snapshot, vector, candidate,
    evaluation context/digest and policy version; they are presentation-only.
-5. Require the projection manifest's `targetId` to be
-   `target:semantic-snapshot-read`, `targetVersion` and `mappingRevision` to be
-   `"1"`, and `kernelVersion` to match the snapshot's supported
-   `helianthus.semantic.kernel/v1` contract. A mismatch rejects the whole attempt,
+5. Require the projection manifest's `mappingRevision` to be `"1"` and its
+   `kernelVersion` to match the snapshot's supported
+   `helianthus.semantic.kernel/v1` contract. The manifest target is information
+   only; the consumer does not select on it. A mismatch rejects the whole attempt,
    preserving prior detached state and leaving the supplied input unchanged.
    Validate accounting against the captured pack versions. Manifest
    `(id, version)` pairs must be unique and include every active fact, service
@@ -136,11 +136,12 @@ transition.
 Malformed successful responses raise `SemanticSnapshotError`. The client never
 retries with a reduced selection or another root.
 
-The consumer reads the snapshot root when the recorded schema offers it, and
-when no schema was recorded. A recorded schema that omits `semantic_snapshot`
-leaves the consumer unsupported for this connection:
+The consumer reads the snapshot root and the graph roots when the recorded
+schema offers them, and when no schema was recorded. A recorded schema that
+omits `semantic_snapshot`, `semantic_resources`, `semantic_lens` or
+`semantic_element_catalog` leaves the consumer unsupported for this connection:
 
-- The update does not send the snapshot query. One warning names the path. A
+- The update does not send any graph or snapshot query. One warning names the path. A
   later poll does not warn again and does not send the query.
 - No shared-path entities are created. Polling stays stopped until a new setup.
   That state does not touch the existing PV, Storage and EVSE owners.
@@ -182,11 +183,25 @@ from selected fields or the GraphQL envelope.
 
 | Scalar / presence | Consumer rule |
 | --- | --- |
-| Quantity | Discriminate with `value.kind`. Build the exact decimal from string `quantity.number.coefficient` and integer `exponent10`: coefficient × ten to that exponent, using a decimal tuple or equivalent exact construction without ambient-context rounding. Validate canonical coefficient and exponent range -18 through 18. No binary float intermediate or implicit unit conversion. Preserve the definition-ID `unit`; map to an HA unit only through a reviewed exact mapping. If an HA boundary cannot represent it exactly, retain the exact source and withhold that reading pending an explicit loss policy. |
+| Quantity | Discriminate with `value.kind`. Build the exact decimal from string `quantity.number.coefficient` and integer `exponent10`: coefficient × ten to that exponent, using a decimal tuple or equivalent exact construction without ambient-context rounding. Validate canonical coefficient and exponent range -18 through 18. Preserve the definition-ID `unit` and the exact source quantity. Convert to the existing HA display unit using the mappings below. |
 | Integer, revision, time | Decode `Uint64`, `Int64`, revisions, generations, nanoseconds and uncertainty from decimal strings with their declared bounds. Preserve `clockId` and monotonic `clockEpochId`; do not substitute receipt time or RFC3339 strings inside SemReg records. |
 | Boolean / text | Present `false` and empty text are values where the pack permits them, not missing data. Do not turn status symbols into booleans. |
 | Symbol / symbols | Preserve namespace, token and `known`, including `known: false` when public-safe. A symbols value has 1–64 entries; an empty symbols value is invalid. Required record arrays may legitimately be `[]`. |
 | Missing value | A selected nullable GraphQL `value: null` is absent, not zero, false, empty text or unsupported. A field omitted from the query is unselected, not evidence of absence. SemReg optional JSON fields are omitted, not explicit JSON null; this differs from GraphQL nullable-field semantics. |
+
+Convert joules to kWh by dividing by 3,600,000 and to Wh by dividing by 3,600.
+Subtract 273.15 from Kelvin temperature points for display in °C. Temperature
+differences keep their magnitude. Multiply a 0–1 ratio by 100 for display as
+percent. Charge capacity stays in Ah. Divide gauge pressure in pascals by
+100,000 for display in bar. Multiply cubic metres per second by 60,000 for
+display in litres per minute, and reciprocal seconds by 60 for display in
+revolutions per minute.
+
+Conversion uses exact rational arithmetic without a binary floating-point
+intermediate. A terminating result keeps its exact Decimal value. Round
+nonterminating display results to 12 decimal places using round-half-even.
+Native values and stored SemReg facts retain their original precision. The
+display rounding rule applies only to values expressed in the display unit.
 
 All following examples are synthetic fragments, not complete accepted readings.
 This GraphQL variables object selects five opaque assets, not native addresses:
@@ -257,85 +272,33 @@ transport or readable candidate proves neither support nor admission.
 The sensor platform defers shared-snapshot discovery until entry setup publishes
 its coordinator after platform forwarding. Only a currently admitted reading
 creates a new sensor; later loss retains that entity and makes it unavailable.
-Display names include the asset and dimension ID/value. The PV active-power and
+The PV active-power and
 export-power limit argument fields have no measurement state class.
 
-New semantic entity identity is scoped by the existing HA config entry and opaque
-`assetId`, plus the complete semantic fact key: `packId`, `packVersion`, `factId`
-and every typed dimension ID/value in canonical order. Never join by label,
-array position, native binding/locator or family name. Candidate/source IDs,
-`snapshotId`, revision vector, evaluation digest, value, quality and availability
-are refresh provenance, not entity identity. Preserve one persisted descriptor
-and unique ID through unknown, unavailable, withheld and recovered transitions,
-reloads and candidate replacement for the same semantic key. Distinct dimensions
-or assets must remain distinct entities. A pack-version change needs an explicit
-compatibility/migration decision, not silent rekeying.
+The identity of a semantic entity is the config entry, the resource, the element
+and the typed qualifiers; see [Entity identity](semantic-graph-consumer.md#entity-identity).
+Never join by label, array position, native binding, locator or family name.
+Pack version, candidate and source IDs, `snapshotId`, revision vector,
+evaluation digest, value, quality and availability are refresh provenance, not
+entity identity. The unique ID stays the same through unknown, unavailable,
+withheld and recovered transitions, reloads and candidate replacement. Distinct
+qualifiers or resources remain distinct entities.
 
-Existing `build_pv_unique_id`, `build_storage_unique_id` and
-`build_evse_unique_id` hash an ordered JSON tuple of asset reference, fact ID,
-dimension kind and dimension value, with the entry and pack family in the prefix.
-Their persisted descriptor IDs must remain unchanged. Their single-dimension
-legacy mapping is not a general serializer for a complete M07 `FactKey`. A
-future shared adapter must explicitly reconcile existing descriptors before
-creating entities, preserve approved IDs and reject ambiguous migration matches;
-no new hash format or duplicate replacement entities are authorized here.
-The shared sensors implement this identity for PV, Storage, Infrastructure and
-EVSE:
-the entry ID, opaque asset ID, pack ID, pack version, fact ID and every typed
-dimension ID/value in canonical order are each escaped and joined with a fixed
-separator. Label and position never contribute. Facts already exposed by the
-legacy PV, Storage and EVSE consumers are flagged legacy-covered in the descriptor
-table. Suppression is per asset and per pack: a flagged PV fact is skipped only
-for the asset equal to the legacy PV consumer's configured asset reference, and
-a flagged Storage fact only for the legacy Storage consumer's asset, and a
-flagged EVSE fact only for the EVSE consumer's asset. Every other
-asset, including further inverters, batteries and meters of a multi-asset
-installation, creates entities for all mapped facts. Unflagged facts of the
-bound asset are also created. Until the explicit migration the bound asset's
-flagged facts remain with the legacy owner.
+The PV and Storage M2M entities use the same identity rule. The EVSE M2M
+entities keep `build_evse_unique_id`, because their reply names no resource.
+A fact that an M2M consumer shows for its bound asset is skipped on the shared
+path only for that asset and pack. Every other asset, including further
+inverters, batteries and meters, gets all its entities.
 
-### Devices and asset selection
+### Devices
 
-Each selected asset is one HA device, identified by the entry ID and a hash of
-the opaque asset ID; entity unique IDs are unaffected. The device model comes
-from the packs of the asset's mapped facts, never from a family name: PV facts
-give `Inverter`, Storage facts `Battery`, EVSE facts `EV charger`, and Infrastructure facts `Meter` (meter
-dimension present) or `Grid connection`. An asset with no mapped fact is
-`Semantic asset`.
+Devices and their parents come from the equipment-composition lens; see
+[Devices](semantic-graph-consumer.md#devices). The asset ID, the pack and the
+number of consumers have no effect on the device.
 
-An asset that the PV, Storage or EVSE consumer also binds uses that consumer's
-device instead: its identifier, model and name. When several of these consumers
-bind the same asset, the first of PV, Storage, EVSE owns the device; this fixed
-order never depends on the order in which the consumers were set up. When the
-owning consumer is turned off and the entry reloads, the asset's entities report
-the device of the next consumer in that order; turning it back on moves them
-back. Every
-entity of the asset, from each consumer and from the shared path, reports that
-one device's identifier, model and name, so one asset is one HA device. Entity
-unique IDs are unaffected, and so are the device of an asset that only the
-shared path shows and the device a consumer reports when it binds the asset
-alone.
-
-For an asset reached through two or more of these paths, the moved entities
-take the owning device's name in their displayed name and the owning device's
-area. A custom name, area or labels given to the device they leave do not carry
-over. Entity IDs and unique IDs do not change. On an installation that already
-had several devices for one asset, the entities move to the owning device, and
-the device they leave (a second consumer's device, or the shared device of an
-asset that the EVSE consumer binds) stays in the device registry without
-entities. Removing it is an operator action outside the integration.
-
-Selection stays at 1–32 distinct opaque IDs per entry; more than 32 is rejected
-at configuration. Operators find the published asset IDs in the gateway's
-status tool or the Portal and enter them verbatim in the options flow. There is
-no fallback to MCP, native probes or machine-to-machine roots, and no discovery
-by device family. Descriptor coverage targets the public PV (phase and input
-dimensions), Storage, Infrastructure (meter and grid connection) and EVSE (EVSE,
-connector, phase, session and meter dimensions) fact sets.
 A withheld, stale or unavailable fact makes its entity unavailable, never zero.
-This is read-only; no writes or controls are added. Behavior against a live
-multi-asset installation is Unknown until gateway publication and per-site
-bring-up.
+This path is read-only; no writes or controls are added. Behavior against a live
+multi-asset installation is Unknown.
 
 Documentary **Proven**, **Hypothesis** and **Unknown** describe evidence strength,
 separately from machine qualification. M07 defines the required contract; this
@@ -352,10 +315,10 @@ qualification or write permission.
 
 | Pack / device family | Shared contract capability | Initial entity rollout / later owner |
 | --- | --- | --- |
-| `helianthus.pack.pv` / PV-inverter | Decode complete snapshot, evaluation and accounting. | Read-only sensors for every selected asset; legacy-covered facts are skipped only for the asset bound to the legacy PV consumer until the explicit migration, which must keep current descriptor IDs. |
-| `helianthus.pack.storage` / Storage-BMS | Same read contract, exact quantities and missing-value semantics. | Read-only sensors for every selected asset; legacy-covered facts are skipped only for the asset bound to the legacy Storage consumer until the explicit migration. No battery operation dispatch. |
+| `helianthus.pack.pv` / PV-inverter | Decode complete snapshot, evaluation and accounting. | Read-only sensors for every listed resource; the facts of the PV M2M consumer are skipped only for the asset it binds. |
+| `helianthus.pack.storage` / Storage-BMS | Same read contract, exact quantities and missing-value semantics. | Read-only sensors for every listed resource; the facts of the Storage M2M consumer are skipped only for the asset it binds. No battery operation dispatch. |
 | `helianthus.pack.infrastructure` / Infrastructure | Same read contract and independent asset revisions. | Read-only sensors with persistent identity and retained-unavailable behavior; no lifecycle writes. |
-| `helianthus.pack.evse` / EVSE | Same read contract, exact quantities and missing-value semantics. | Read-only sensors for every selected asset; the configured and allocated current limits are skipped only for the asset bound to the EVSE consumer, which keeps its descriptor ownership and controls. |
+| `helianthus.pack.evse` / EVSE | Same read contract, exact quantities and missing-value semantics. | Read-only sensors for every listed resource; the configured and allocated current limits are skipped only for the asset bound to the EVSE consumer, which keeps its descriptor ownership and controls. |
 | `helianthus.pack.thermal` / Thermal-HVAC | Decode and account without replacing existing semantic owners. | Zone/climate, DHW/water-heater, demand/status/valve and schedule migrations are later work. Keep existing coordinators, IDs, stale grace and guarded writes. |
 
 Lifecycle, source admission, discovery/config-entry setup, unload/retry cleanup,

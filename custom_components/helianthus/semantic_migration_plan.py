@@ -7,18 +7,24 @@ from copy import deepcopy
 from decimal import Decimal
 from hashlib import sha256
 import re
+from typing import TYPE_CHECKING
+
+from .ha_class_map import presentation_for
+
+if TYPE_CHECKING:
+    from .graph_read import CatalogMetadata
 
 
 # The seven conditional rows of the public legacy migration contract.
-# family, semantic fact, dimension, old fact, old dimension, unit, device class
+# family, semantic fact, dimension, old fact, old dimension
 _ROWS = (
-    ("pv", "pv.ac.voltage", "phase", "pv.ac.voltage.line_to_neutral", "phase", "V", "voltage"),
-    ("pv", "pv.ac.current", "phase", "pv.ac.current", "phase", "A", "current"),
-    ("pv", "pv.ac.frequency", "inverter", "pv.ac.frequency", "scope", "Hz", "frequency"),
-    ("pv", "pv.ac.aggregate_active_power", "inverter", "pv.ac.power.active", "scope", "W", "power"),
-    ("storage", "storage.state.soc", "pack", "storage.state.soc", "pack", "%", None),
-    ("storage", "storage.pack.voltage", "pack", "storage.pack.voltage", "pack", "V", "voltage"),
-    ("storage", "storage.temperature.pack", "pack", "storage.temperature.pack", "pack", "°C", "temperature"),
+    ('pv', 'pv.ac.voltage', 'phase', 'pv.ac.voltage.line_to_neutral', 'phase'),
+    ('pv', 'pv.ac.current', 'phase', 'pv.ac.current', 'phase'),
+    ('pv', 'pv.ac.frequency', 'inverter', 'pv.ac.frequency', 'scope'),
+    ('pv', 'pv.ac.aggregate_active_power', 'inverter', 'pv.ac.power.active', 'scope'),
+    ('storage', 'storage.state.soc', 'pack', 'storage.state.soc', 'pack'),
+    ('storage', 'storage.pack.voltage', 'pack', 'storage.pack.voltage', 'pack'),
+    ('storage', 'storage.temperature.pack', 'pack', 'storage.temperature.pack', 'pack'),
 )
 _WITHHELD = frozenset((
     "pv.energy.generated", "pv.temperature.inverter", "pv.status.operating",
@@ -160,7 +166,20 @@ def _inventory(records):
             _reservation_key(record["semantic_key"])
 
 
-def _expected(family, asset_ref, key):
+def _validate_catalog_key(catalog: CatalogMetadata, key, dimension_id: str) -> None:
+    fact = catalog.fact(key["pack_id"], key["pack_version"], key["fact_id"])
+    if fact is None or fact.disposition != "member":
+        raise ValueError("migration fact missing from catalog members")
+    if fact.value_kind != "quantity":
+        raise ValueError("migration fact has incompatible catalog value kind")
+    if fact.subject_dimension is None or fact.subject_dimension.element_id != dimension_id:
+        raise ValueError("migration fact has incompatible catalog subject dimension")
+    declaration = catalog.field_metadata.get(fact.definition)
+    if declaration is None or declaration.unit.state != "declared":
+        raise ValueError("migration fact has no declared catalog unit")
+
+
+def _expected(family, asset_ref, key, catalog: CatalogMetadata | None):
     if (key["pack_id"] != "helianthus.pack." + family
             or key["pack_version"] != {"pv": "1.0.0", "storage": "1.1.0"}[family]):
         raise ValueError("pack mismatch")
@@ -169,10 +188,12 @@ def _expected(family, asset_ref, key):
     row = next((r for r in _ROWS if r[:2] == (family, key["fact_id"])), None)
     if row is None:
         raise ValueError("outside candidate rows")
-    _, _, dimension, old_fact, old_kind, unit, device_class = row
+    _, _, dimension, old_fact, old_kind = row
     dim = key["dimensions"][0]
     if dim["id"] != family + ".dimension." + dimension:
         raise ValueError("dimension mismatch")
+    if catalog is not None:
+        _validate_catalog_key(catalog, key, dim["id"])
     text = dim["value"]["text"]
     if dimension == "phase":
         if text not in {"phase:L1", "phase:L2", "phase:L3"}:
@@ -182,19 +203,25 @@ def _expected(family, asset_ref, key):
         if text != (asset_ref if family == "storage" else "inverter"):
             raise ValueError("unmapped singleton")
         old_value = asset_ref if family == "storage" else "total"
+    presentation = presentation_for(key["fact_id"])
     return (old_fact, old_kind, old_value), {
-        "native_unit": unit, "device_class": device_class, "state_class": "measurement",
+        "native_unit": presentation.display_unit,
+        "device_class": presentation.device_class,
+        "state_class": presentation.state_class,
     }
 
 
 def build_migration_plan(*, entry_id: str, configured_asset: str, family: str,
                          persisted_descriptors: Sequence[Mapping],
                          registry_inventory: Sequence[Mapping],
-                         requests: Iterable[Mapping]) -> dict:
+                         requests: Iterable[Mapping],
+                         catalog: CatalogMetadata | None = None) -> dict:
     """Return detached proposals/rejections in request order; never write state.
 
     Requests must be iterable (None is outside the contract). They use the
-    normalized GraphQL FactKey and explicit entry/asset context.
+    normalized GraphQL FactKey and explicit entry/asset context. A supplied
+    catalog validates the exact member, subject and declared wire unit alongside
+    the existing migration rules. Registry metadata keeps the saved display unit.
     Inventory is a complete caller-supplied reservation view, including disabled
     records and existing shared targets. Malformed inventory rejects all requests.
     Each accepted proposal retains the entire old registry snapshot and descriptor.
@@ -222,7 +249,7 @@ def build_migration_plan(*, entry_id: str, configured_asset: str, family: str,
             if request["entry_id"] != entry_id or request["asset_ref"] != configured_asset:
                 raise ValueError("entry or asset mismatch")
             key = _key(request["key"])
-            old_key, metadata = _expected(family, configured_asset, key)
+            old_key, metadata = _expected(family, configured_asset, key, catalog)
             matches = [d for d in persisted_descriptors if _old_key(d) == old_key]
             if len(matches) != 1:
                 raise ValueError("missing or ambiguous saved descriptor")

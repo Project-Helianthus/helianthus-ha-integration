@@ -5,14 +5,12 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
-import hashlib
-import ipaddress
 import json
 import logging
 import re
 import ssl
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
@@ -20,6 +18,9 @@ from .const import (CONF_PV_M2M_ASSET_REF, CONF_PV_M2M_CA_CERT_FILE,
     CONF_PV_M2M_CLIENT_CERT_FILE, CONF_PV_M2M_CLIENT_KEY_FILE,
     CONF_PV_M2M_DESCRIPTORS, CONF_PV_M2M_ENABLED, CONF_PV_M2M_ENDPOINT,
     DEFAULT_PV_M2M_ENABLED)
+from .graph_read import GraphReadError, Resource, decode_resource
+from .resource_identity import resource_entity_unique_id
+from .unit_conversion import UnitConversion, to_display
 
 _LOGGER = logging.getLogger(__name__)
 PUBLIC_GRAPHQL_SEMANTIC_PV_V1 = "PUBLIC_GRAPHQL_SEMANTIC_PV_V1"
@@ -32,40 +33,50 @@ M2M_MAX_JSON_DEPTH = 64
 _DESCRIPTOR_SCHEMA_VERSION = 1
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _INTEGER_RE = re.compile(r"^-?(0|[1-9][0-9]*)$")
-_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 
 # SemReg fact/dimension -> stable HA identity, dimension, type, semantic unit,
 # HA unit, and SemReg freshness policy.
 _FACTS = {
     ("pv.ac.aggregate_active_power", "pv.dimension.inverter"): ("pv.ac.power.active", "scope", "total", "quantity", "unit.watt", "W", "pv.telemetry.fast.v1"),
     ("pv.ac.frequency", "pv.dimension.inverter"): ("pv.ac.frequency", "scope", "total", "quantity", "unit.hertz", "Hz", "pv.telemetry.fast.v1"),
-    ("pv.energy.generated", "pv.dimension.system"): ("pv.energy.active_export_total", "scope", "total", "quantity", "unit.kilowatt_hour", "kWh", "pv.accumulator.v1"),
-    ("pv.temperature.inverter", "pv.dimension.inverter"): ("pv.temperature", "sensor_id", "inverter", "quantity", "unit.celsius", "Cel", "pv.telemetry.fast.v1"),
+    ("pv.energy.generated", "pv.dimension.system"): ("pv.energy.active_export_total", "scope", "total", "quantity", "unit.joule", "Wh", "pv.accumulator.v1"),
+    ("pv.temperature.inverter", "pv.dimension.inverter"): ("pv.temperature", "sensor_id", "inverter", "quantity", "unit.kelvin", "Cel", "pv.telemetry.fast.v1"),
     ("pv.status.operating", "pv.dimension.inverter"): ("pv.operating.state", "scope", "total", "symbol", "", "1", "pv.status.v1"),
     ("pv.ac.current", "pv.dimension.phase"): ("pv.ac.current", "phase", None, "quantity", "unit.ampere", "A", "pv.telemetry.fast.v1"),
     ("pv.ac.voltage", "pv.dimension.phase"): ("pv.ac.voltage.line_to_neutral", "phase", None, "quantity", "unit.volt", "V", "pv.telemetry.fast.v1"),
 }
+PV_ELEMENT_IDS = {legacy: element_id for (element_id, _), (legacy, *_) in _FACTS.items()}
+_DISPLAY_CONVERSIONS = {
+    "unit.joule": UnitConversion.JOULE_TO_WATT_HOUR,
+    "unit.kelvin": UnitConversion.KELVIN_POINT_TO_CELSIUS,
+}
+# SemReg fact and HA dimension value -> served projection item, outcome and loss.
+_OUTPUT_PREFIX = "projection.gateway.pv."
+_ENERGY_OUTPUT = _OUTPUT_PREFIX + "inverter.ac.energy_lifetime"
 _OUTPUTS = {
-    ("pv.ac.aggregate_active_power", "pv.dimension.inverter", "inverter"): ("inverter.ac.power.active", "exact", None),
-    ("pv.ac.frequency", "pv.dimension.inverter", "inverter"): ("inverter.ac.frequency", "exact", None),
-    ("pv.energy.generated", "pv.dimension.system", "system"): ("inverter.ac.energy_lifetime", "transformed", "policy"),
-    ("pv.temperature.inverter", "pv.dimension.inverter", "inverter"): ("inverter.temperature.cabinet", "transformed", "provenance"),
-    ("pv.status.operating", "pv.dimension.inverter", "inverter"): ("inverter.operating_state", "transformed", "symbol"),
-    ("pv.ac.current", "pv.dimension.phase", "phase:L1"): ("inverter.ac.current.phase_a", "exact", None),
-    ("pv.ac.current", "pv.dimension.phase", "phase:L2"): ("inverter.ac.current.phase_b", "exact", None),
-    ("pv.ac.current", "pv.dimension.phase", "phase:L3"): ("inverter.ac.current.phase_c", "exact", None),
-    ("pv.ac.voltage", "pv.dimension.phase", "phase:L1"): ("inverter.ac.voltage.phase_a", "exact", None),
-    ("pv.ac.voltage", "pv.dimension.phase", "phase:L2"): ("inverter.ac.voltage.phase_b", "exact", None),
-    ("pv.ac.voltage", "pv.dimension.phase", "phase:L3"): ("inverter.ac.voltage.phase_c", "exact", None),
+    ("pv.ac.aggregate_active_power", "total"): (_OUTPUT_PREFIX + "inverter.ac.power.active", "exact", None),
+    ("pv.ac.frequency", "total"): (_OUTPUT_PREFIX + "inverter.ac.frequency", "exact", None),
+    ("pv.energy.generated", "total"): (_ENERGY_OUTPUT, "transformed", "policy"),
+    ("pv.temperature.inverter", "inverter"): (_OUTPUT_PREFIX + "inverter.temperature.cabinet", "transformed", "provenance"),
+    ("pv.status.operating", "total"): (_OUTPUT_PREFIX + "inverter.operating_state", "transformed", "symbol"),
+    ("pv.ac.current", "L1"): (_OUTPUT_PREFIX + "inverter.ac.current.phase_a", "exact", None),
+    ("pv.ac.current", "L2"): (_OUTPUT_PREFIX + "inverter.ac.current.phase_b", "exact", None),
+    ("pv.ac.current", "L3"): (_OUTPUT_PREFIX + "inverter.ac.current.phase_c", "exact", None),
+    ("pv.ac.voltage", "L1"): (_OUTPUT_PREFIX + "inverter.ac.voltage.phase_a", "exact", None),
+    ("pv.ac.voltage", "L2"): (_OUTPUT_PREFIX + "inverter.ac.voltage.phase_b", "exact", None),
+    ("pv.ac.voltage", "L3"): (_OUTPUT_PREFIX + "inverter.ac.voltage.phase_c", "exact", None),
 }
+_SUBJECT_KINDS = {
+    "pv.dimension.inverter": "resource.inverter", "pv.dimension.system": "resource.pv_system",
+    "pv.dimension.phase": "resource.phase",
+}
+_PHASES = ("L1", "L2", "L3")
 _DESCRIPTOR_DIMENSIONS = {
-    "pv.ac.power.active": {"scope"}, "pv.ac.frequency": {"scope"}, "pv.energy.active_export_total": {"scope"},
-    "pv.temperature": {"sensor_id"}, "pv.operating.state": {"scope"}, "pv.ac.current": {"phase"},
-    "pv.ac.voltage.line_to_neutral": {"phase"}, "pv.ac.voltage.line_to_line": {"phase_pair"},
-    "pv.ac.power.apparent": {"scope"}, "pv.ac.power.reactive": {"scope"}, "pv.ac.power_factor": {"scope"},
-    "pv.dc.current": {"input_id"}, "pv.dc.voltage": {"input_id"}, "pv.dc.power.active": {"input_id"},
-    "pv.dc.energy.active_total": {"input_id"}, "pv.event.flags": {"scope"}, "pv.rating.ac.active_power": {"scope"},
+    legacy: (kind, _PHASES if value is None else (value,))
+    for legacy, kind, value, *_ in _FACTS.values()
 }
+
+PVFactKey = tuple[str, str, str, str]
 
 class PVM2MError(Exception): pass
 class PVM2MProtocolError(PVM2MError): pass
@@ -73,38 +84,40 @@ class PVM2MTransportError(PVM2MError): pass
 class PVM2MRemoteError(PVM2MError):
     def __init__(self, code: str) -> None:
         super().__init__(code); self.code = code
-def _validate_descriptor_dimension(dimension: tuple[str, str]) -> None:
-    kind, value = dimension
-    if kind == "scope" and value == "total": return
-    if kind == "phase" and value in {"L1", "L2", "L3"}: return
-    if kind == "phase_pair" and value in {"L1_L2", "L2_L3", "L3_L1"}: return
-    if kind in {"input_id", "sensor_id"} and _TOKEN_RE.fullmatch(value):
-        try: ipaddress.ip_address(value)
-        except ValueError:
-            if "://" not in value and re.fullmatch(r"[A-Za-z0-9.-]+:[0-9]+", value) is None: return
-    raise PVM2MProtocolError("invalid descriptor dimension")
+def _validate_descriptor_identity(fact_id: str, dimension: tuple[str, str]) -> None:
+    kind, values = _DESCRIPTOR_DIMENSIONS.get(fact_id, (None, ()))
+    if dimension[0] != kind or dimension[1] not in values:
+        raise PVM2MProtocolError("unsupported descriptor identity")
 
 @dataclass(frozen=True)
 class PVM2MConfig:
     endpoint: str; asset_ref: str; ca_cert_file: str; client_cert_file: str = ""; client_key_file: str = ""
 @dataclass(frozen=True)
 class PVM2MDescriptor:
-    fact_id: str; dimension: tuple[str, str]; unique_id: str
+    fact_id: str
+    dimension: tuple[str, str]
+    resource_id: str
+    equipment_id: str
+    unique_id: str
     @property
-    def key(self) -> tuple[str, str, str]: return (self.fact_id, *self.dimension)
+    def key(self) -> PVFactKey: return (self.fact_id, *self.dimension, self.resource_id)
 @dataclass(frozen=True)
 class PVM2MFact:
-    fact_id: str; dimension: tuple[str, str]; value: Decimal | str | None
+    fact_id: str; dimension: tuple[str, str]
+    resource_id: str
+    semantic_key: tuple[str, str, str]
+    value: Decimal | str | None
     coefficient: str | None; scale: int | None; unit: str; quality: str
     availability: str; freshness: str; freshness_policy: str; origin_ref: str
     @property
-    def key(self) -> tuple[str, str, str]: return (self.fact_id, *self.dimension)
+    def key(self) -> PVFactKey: return (self.fact_id, *self.dimension, self.resource_id)
 @dataclass(frozen=True)
 class PVM2MSnapshot:
     asset_ref: str; snapshot_id: str; revisions: tuple[str, ...]; evaluation_digest: str; facts: tuple[PVM2MFact, ...]
+    equipment_id: str | None
 @dataclass(frozen=True)
 class PVM2MCoordinatorData:
-    descriptors: tuple[PVM2MDescriptor, ...]; facts: Mapping[tuple[str, str, str], PVM2MFact]
+    descriptors: tuple[PVM2MDescriptor, ...]; facts: Mapping[PVFactKey, PVM2MFact]
     source_available: bool; error: str | None
 
 def _map(value: object, required: set[str], context: str, optional: set[str] | None = None) -> Mapping[str, Any]:
@@ -119,8 +132,52 @@ def _digest(value: object, context: str) -> str:
     if _DIGEST_RE.fullmatch(value) is None: raise PVM2MProtocolError(f"invalid {context}")
     return value
 def _revisions(value: object, context: str) -> tuple[str, ...]:
-    item = _map(value, {"semantic", "identity", "facts", "services", "capabilities"}, context)
-    return tuple(_text(item[k], f"{context} {k}", 32) for k in ("semantic", "identity", "facts", "services", "capabilities"))
+    item = _map(value, {"semantic", "identity", "facts", "services", "capabilities"}, context, {"structure"})
+    return tuple(_text(item[k], f"{context} {k}", 32) for k in ("semantic", "identity", "facts", "services", "capabilities", "structure") if k in item)
+def _resources(snapshot: Mapping[str, Any]) -> dict[str, Resource] | None:
+    """Index the reply's own graph records; a reply without them has no index."""
+    if "resources" not in snapshot:
+        return None
+    if not isinstance(snapshot["resources"], list):
+        raise PVM2MProtocolError("invalid snapshot resources")
+    try:
+        decoded = [decode_resource(raw) for raw in snapshot["resources"]]
+    except GraphReadError as exc:
+        raise PVM2MProtocolError("invalid snapshot resource") from exc
+    resources = {item.resource_id: item for item in decoded}
+    if len(resources) != len(decoded):
+        raise PVM2MProtocolError("duplicate snapshot resource")
+    return resources
+def _inverter_id(facts: Sequence[object]) -> str | None:
+    """Return the one inverter that the reply's fact keys name."""
+    keys = [_key(raw["key"], "fact key") for raw in facts if isinstance(raw, Mapping) and "key" in raw]
+    inverters = {text for _, dimension, text in keys if dimension == "pv.dimension.inverter"}
+    if len(inverters) > 1:
+        raise PVM2MProtocolError("ambiguous inverter")
+    return next(iter(inverters), None)
+def _equipment_id(inverter_id: str | None, resources: Mapping[str, Resource] | None) -> str | None:
+    if inverter_id is not None or resources is None:
+        return inverter_id
+    equipment = [item.resource_id for item in resources.values() if item.kind == "resource.inverter" and item.state == "current"]
+    return equipment[0] if len(equipment) == 1 else None
+def _subject(semantic_key: tuple[str, str, str], fixed: str | None, inverter_id: str | None, resources: Mapping[str, Resource] | None, context: str) -> tuple[str, str]:
+    """Return the HA dimension value and the resource that the fact describes."""
+    _, dimension_id, text = semantic_key
+    if resources is None:
+        if fixed is not None:
+            return fixed, text
+        phase = text.removeprefix("phase:")
+        if phase == text or phase not in _PHASES or inverter_id is None:
+            raise PVM2MProtocolError(f"invalid {context} dimension")
+        return phase, inverter_id
+    subject = resources.get(text)
+    if subject is None or subject.state != "current" or subject.kind != _SUBJECT_KINDS[dimension_id]:
+        raise PVM2MProtocolError(f"invalid {context} dimension")
+    if fixed is not None:
+        return fixed, text
+    if subject.slot not in _PHASES:
+        raise PVM2MProtocolError(f"invalid {context} dimension")
+    return subject.slot, text
 def _key(value: object, context: str) -> tuple[str, str, str]:
     item = _map(value, {"pack_id", "pack_version", "fact_id", "dimensions"}, context)
     if item["pack_id"] != "helianthus.pack.pv" or item["pack_version"] != "1.0.0" or not isinstance(item["dimensions"], list) or len(item["dimensions"]) != 1: raise PVM2MProtocolError(f"invalid {context}")
@@ -146,20 +203,20 @@ def _value(value: object, kind: str, unit: str, context: str) -> tuple[Decimal |
 
 
 def _candidate_value(
-    value: object, kind: str, semantic_unit: str, unit: str, fact_id: str, context: str,
-) -> tuple[Decimal | str | None, str | None, int | None, str]:
-    if fact_id == "pv.energy.active_export_total":
-        unit = "Wh"
+    value: object, kind: str, semantic_unit: str, fact_id: str, context: str,
+) -> tuple[Decimal | str | None, str | None, int | None]:
+    """Return the display value with the wire coefficient and exponent."""
     try:
         if value is None:
             raise PVM2MProtocolError(f"missing {context} value")
         parsed, coefficient, scale = _value(value, kind, semantic_unit, context)
     except PVM2MProtocolError as exc:
         _LOGGER.warning("PV reading unavailable for %s: %s", fact_id, exc)
-        return None, None, None, unit
-    if fact_id == "pv.energy.active_export_total" and coefficient is not None and scale is not None:
-        parsed, coefficient = Decimal(f"{coefficient}e{scale + 3}"), coefficient + "000"
-    return parsed, coefficient, scale, unit
+        return None, None, None
+    conversion = _DISPLAY_CONVERSIONS.get(semantic_unit)
+    if conversion is not None and isinstance(parsed, Decimal):
+        parsed = to_display(parsed, conversion)
+    return parsed, coefficient, scale
 
 
 def _origin(value: object, context: str) -> str:
@@ -168,7 +225,7 @@ def _origin(value: object, context: str) -> str:
     for evidence in item["evidence"]: _digest(_map(evidence, {"owner", "kind", "digest", "contract", "access", "redaction"}, context)["digest"], context)
     return _text(item["origin_id"], context, 255)
 
-def _candidate(raw: object, index: int, expected_asset_ref: str) -> tuple[PVM2MFact | None, str, tuple[str, str, str], str]:
+def _candidate(raw: object, index: int, expected_asset_ref: str, inverter_id: str | None, resources: Mapping[str, Resource] | None) -> tuple[PVM2MFact | None, str, tuple[str, str, str], str]:
     context = f"snapshot fact {index}"; envelope = _map(raw, {"asset_id", "key", "candidates", "conflicts", "revision"}, context)
     if envelope["asset_id"] != expected_asset_ref: raise PVM2MProtocolError(f"invalid {context} asset")
     _text(envelope["revision"], f"{context} revision", 32)
@@ -193,17 +250,12 @@ def _candidate(raw: object, index: int, expected_asset_ref: str) -> tuple[PVM2MF
     if candidate_availability not in {"available", "degraded", "unavailable", "withdrawn"} or candidate_freshness not in {"fresh", "stale", "expired", "unknown"}: raise PVM2MProtocolError(f"invalid {context} quality lifecycle")
     freshness_policy = _map(candidate["freshness_policy"], {"policy_id", "version", "fresh_for_ns", "retain_for_ns", "max_wall_uncertainty_ns"}, context)
     if freshness_policy["policy_id"] != policy or freshness_policy["version"] != "1.0.0" or not isinstance(quality["reasons"], list): raise PVM2MProtocolError(f"invalid {context} policy")
-    dimension_value = semantic_key[2]
-    if fixed_dimension is None:
-        if not dimension_value.startswith("phase:") or dimension_value[6:] not in {"L1", "L2", "L3"}: raise PVM2MProtocolError(f"invalid {context} dimension")
-        dimension_value = dimension_value[6:]
-    elif dimension_value != ("system" if semantic_key[0] == "pv.energy.generated" else "inverter"): raise PVM2MProtocolError(f"invalid {context} dimension")
-    else: dimension_value = fixed_dimension
+    dimension_value, resource_id = _subject(semantic_key, fixed_dimension, inverter_id, resources, context)
     if quality["qualification"] != "qualified" or quality["promotion"] != "promoted" or quality["validity"] != "good": return None, candidate_id, semantic_key, revision
-    parsed, coefficient, scale, unit = _candidate_value(
-        candidate.get("value"), kind, semantic_unit, unit, legacy, context
+    parsed, coefficient, scale = _candidate_value(
+        candidate.get("value"), kind, semantic_unit, legacy, context
     )
-    return PVM2MFact(legacy, (dimension_kind, dimension_value), parsed, coefficient, scale, unit, "GOOD", "PENDING", "PENDING", policy, origin), candidate_id, semantic_key, revision
+    return PVM2MFact(legacy, (dimension_kind, dimension_value), resource_id, semantic_key, parsed, coefficient, scale, unit, "GOOD", "PENDING", "PENDING", policy, origin), candidate_id, semantic_key, revision
 
 def _error(payload: Mapping[str, Any]) -> None:
     item = _map(payload, {"data", "errors"}, "error envelope")
@@ -212,7 +264,7 @@ def _error(payload: Mapping[str, Any]) -> None:
     code = _map(error["extensions"], {"code"}, "error")["code"]
     if error["message"] != "M2M request failed" or error["path"] != ["semantic_pv_current"] or not isinstance(code, str): raise PVM2MProtocolError("invalid error envelope")
     raise PVM2MRemoteError(code)
-def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], energy_key: tuple[str, str, str] | None, published: set[tuple[str, str, str]]) -> None:
+def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], energy_key: tuple[str, str, str] | None, published: Mapping[tuple[str, str, str], str]) -> None:
     item = _map(value, {"contract", "manifest", "snapshot_id", "revisions", "requested", "dispositions"}, "projection")
     if item["contract"] != "helianthus.semantic.projection/v1" or item["snapshot_id"] != snapshot_id or _revisions(item["revisions"], "projection revisions") != revisions: raise PVM2MProtocolError("invalid projection binding")
     manifest = _map(item["manifest"], {"target_id", "target_version", "kernel_version", "pack_versions", "mapping_revision"}, "projection manifest")
@@ -233,7 +285,7 @@ def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], ene
         dispositions.add(pair)
         if isinstance(disposition["source_keys"], list) and len(disposition["source_keys"]) == 1:
             key = _key(disposition["source_keys"][0], "projection source")
-            expected = _OUTPUTS.get(key)
+            expected = _OUTPUTS.get((key[0], published.get(key)))
             losses = disposition["loss"]
             if not isinstance(losses, list) or len(losses) > M2M_MAX_FACTS: raise PVM2MProtocolError("invalid projection loss")
             loss_kinds = []
@@ -241,25 +293,25 @@ def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], ene
                 loss_kinds.append(_text(_map(loss, {"kind"}, "projection loss", {"source_items", "description", "reversible"})["kind"], "projection loss kind", 96))
             if len(loss_kinds) != len(set(loss_kinds)): raise PVM2MProtocolError("duplicate projection loss")
             expected_losses = set() if expected is None or expected[2] is None else {expected[2]}
-            if expected is not None and key in published and pair[0] == "fact" and (pair[1], disposition["outcome"]) == expected[:2] and set(loss_kinds) == expected_losses: accounted.add(key)
-        if energy_key is not None and disposition["item_id"] == "inverter.ac.energy_lifetime":
-            energy_loss = pair == ("fact", "inverter.ac.energy_lifetime") and isinstance(disposition["source_keys"], list) and len(disposition["source_keys"]) == 1 and _key(disposition["source_keys"][0], "energy projection source") == energy_key and disposition["outcome"] == "transformed" and disposition.get("reason") == "counter_continuity_unavailable" and isinstance(disposition["loss"], list) and any(isinstance(loss, Mapping) and loss.get("kind") == "policy" for loss in disposition["loss"])
+            if expected is not None and pair[0] == "fact" and (pair[1], disposition["outcome"]) == expected[:2] and set(loss_kinds) == expected_losses: accounted.add(key)
+        if energy_key is not None and disposition["item_id"] == _ENERGY_OUTPUT:
+            energy_loss = pair == ("fact", _ENERGY_OUTPUT) and isinstance(disposition["source_keys"], list) and len(disposition["source_keys"]) == 1 and _key(disposition["source_keys"][0], "energy projection source") == energy_key and disposition["outcome"] == "transformed" and disposition.get("reason") == "counter_continuity_unavailable" and isinstance(disposition["loss"], list) and any(isinstance(loss, Mapping) and loss.get("kind") == "policy" for loss in disposition["loss"])
     if dispositions != requested: raise PVM2MProtocolError("incomplete projection disposition")
     if not energy_loss: raise PVM2MProtocolError("missing counter continuity projection loss")
-    if accounted != published: raise PVM2MProtocolError("missing projection accounting for published fact")
+    if accounted != set(published): raise PVM2MProtocolError("missing projection accounting for published fact")
 
 def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> PVM2MSnapshot:
     if not isinstance(payload, Mapping): raise PVM2MProtocolError("response envelope must be an object")
     if "errors" in payload: _error(payload)
     current = _map(_map(_map(payload, {"data"}, "success envelope")["data"], {"semantic_pv_current"}, "success data")["semantic_pv_current"], {"snapshot", "evaluation", "selections", "projection"}, "semantic PV current")
-    snapshot = _map(current["snapshot"], {"contract", "snapshot_id", "asset_id", "revisions", "evaluated_at", "evaluate_monotonic", "sources", "bindings", "identity_links", "facts", "services", "capabilities", "fences", "cursors"}, "snapshot", {"retained_observations"})
+    snapshot = _map(current["snapshot"], {"contract", "snapshot_id", "asset_id", "revisions", "evaluated_at", "evaluate_monotonic", "sources", "bindings", "identity_links", "facts", "services", "capabilities", "fences", "cursors"}, "snapshot", {"retained_observations", "resources", "relations", "relation_absences"})
     if snapshot["contract"] != "helianthus.semantic.kernel/v1" or snapshot["asset_id"] != expected_asset_ref or not isinstance(snapshot["facts"], list) or len(snapshot["facts"]) > M2M_MAX_FACTS: raise PVM2MProtocolError("invalid snapshot")
     snapshot_id, revisions = _text(snapshot["snapshot_id"], "snapshot id", 255), _revisions(snapshot["revisions"], "snapshot revisions")
-    candidates = [_candidate(raw, index, expected_asset_ref) for index, raw in enumerate(snapshot["facts"])]
+    resources, inverter_id = _resources(snapshot), _inverter_id(snapshot["facts"])
+    candidates = [_candidate(raw, index, expected_asset_ref, inverter_id, resources) for index, raw in enumerate(snapshot["facts"])]
     if len({key for _, _, key, _ in candidates}) != len(candidates): raise PVM2MProtocolError("duplicate semantic fact key")
     bindings = {candidate_id: (key, revision) for _, candidate_id, key, revision in candidates}
-    ids = set(bindings)
-    if len(ids) != len(candidates): raise PVM2MProtocolError("duplicate candidate")
+    if len(bindings) != len(candidates): raise PVM2MProtocolError("duplicate candidate")
     evaluation = _map(current["evaluation"], {"contract", "snapshot_id", "revisions", "context", "facts", "evaluation_digest"}, "evaluation", {"retained_observations"})
     if evaluation["contract"] != "helianthus.semantic.evaluation/v1" or evaluation["snapshot_id"] != snapshot_id or _revisions(evaluation["revisions"], "evaluation revisions") != revisions or not isinstance(evaluation["facts"], list) or len(evaluation["facts"]) != len(candidates): raise PVM2MProtocolError("invalid evaluation")
     digest = _digest(evaluation["evaluation_digest"], "evaluation digest"); states: dict[str, tuple[str, str]] = {}
@@ -267,23 +319,23 @@ def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> PVM2MSnap
         item = _map(raw, {"candidate_id", "candidate_revision", "freshness", "effective_availability"}, "evaluated fact")
         cid = _text(item["candidate_id"], "evaluated candidate", 255)
         freshness, availability = _text(item["freshness"], "evaluated freshness", 32), _text(item["effective_availability"], "evaluated availability", 32)
-        if cid in states or cid not in ids or item["candidate_revision"] != bindings[cid][1] or freshness not in {"fresh", "stale", "expired"} or availability not in {"available", "degraded", "unavailable", "withdrawn"}: raise PVM2MProtocolError("invalid evaluated fact")
+        if cid in states or cid not in bindings or item["candidate_revision"] != bindings[cid][1] or freshness not in {"fresh", "stale", "expired"} or availability not in {"available", "degraded", "unavailable", "withdrawn"}: raise PVM2MProtocolError("invalid evaluated fact")
         states[cid] = (freshness, availability)
-    if set(states) != ids or not isinstance(current["selections"], list): raise PVM2MProtocolError("partial evaluation")
+    if set(states) != set(bindings) or not isinstance(current["selections"], list): raise PVM2MProtocolError("partial evaluation")
     selected: set[str] = set()
     for raw in current["selections"]:
         item = _map(raw, {"contract", "snapshot_id", "revisions", "evaluation_digest", "context", "key", "policy_id", "policy_version", "selected_candidate", "candidate_revision", "presentation_only"}, "selection")
         cid = _text(item["selected_candidate"], "selected candidate", 255)
         if item["contract"] != "helianthus.semantic.selection/v1" or item["snapshot_id"] != snapshot_id or _revisions(item["revisions"], "selection revisions") != revisions or item["evaluation_digest"] != digest or item["policy_id"] != "policy:gateway-pv-single-qualified" or item["policy_version"] != "1.0.0" or item["presentation_only"] is not True or cid in selected or cid not in states or _key(item["key"], "selection key") != bindings[cid][0] or item["candidate_revision"] != bindings[cid][1] or states[cid] != ("fresh", "available"): raise PVM2MProtocolError("invalid selection")
         selected.add(cid)
-    facts: list[PVM2MFact] = []; energy_key = None; published = set()
+    facts: list[PVM2MFact] = []; energy_key = None; published = {}
     for fact, cid, semantic_key, _ in candidates:
         if fact is None: continue
         freshness, availability = states[cid]
         if (freshness, availability) == ("fresh", "available") and cid not in selected: raise PVM2MProtocolError("missing selection for current fact")
         if fact.fact_id == "pv.energy.active_export_total": energy_key = semantic_key
         if availability in {"degraded", "withdrawn"}: continue
-        published.add(semantic_key)
+        published[semantic_key] = fact.dimension[1]
         facts.append(
             replace(
                 fact,
@@ -297,7 +349,7 @@ def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> PVM2MSnap
         )
     if len({fact.key for fact in facts}) != len(facts): raise PVM2MProtocolError("duplicate mapped fact")
     _projection(current["projection"], snapshot_id, revisions, energy_key, published)
-    return PVM2MSnapshot(expected_asset_ref, snapshot_id, revisions, digest, tuple(facts))
+    return PVM2MSnapshot(expected_asset_ref, snapshot_id, revisions, digest, tuple(facts), _equipment_id(inverter_id, resources))
 
 def _reject_duplicate_pairs(pairs: Sequence[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
@@ -367,42 +419,28 @@ def validate_pv_m2m_options(options: Mapping[str, object]) -> bool:
     return True
 def pv_m2m_option_signature(options: Mapping[str, object]) -> tuple[object, ...]:
     return tuple(options.get(key) for key in ("scan_interval", CONF_PV_M2M_ENABLED, CONF_PV_M2M_ENDPOINT, CONF_PV_M2M_ASSET_REF, CONF_PV_M2M_CA_CERT_FILE, CONF_PV_M2M_CLIENT_CERT_FILE, CONF_PV_M2M_CLIENT_KEY_FILE))
-def build_pv_unique_id(entry_id: str, asset_ref: str, fact_id: str, dimension: tuple[str, str]) -> str:
-    if not fact_id or len(dimension) != 2 or not all(dimension): raise PVM2MProtocolError("invalid descriptor")
-    return f"{entry_id}-pv-{hashlib.sha256(json.dumps([asset_ref, fact_id, *dimension], separators=(',', ':')).encode()).hexdigest()}"
-def build_pv_device_identifier(entry_id: str, asset_ref: str) -> tuple[str, str]: return ("helianthus", f"{entry_id}-pv-asset-{hashlib.sha256(asset_ref.encode()).hexdigest()}")
+def build_pv_unique_id(entry_id: str, fact: PVM2MFact) -> str:
+    element_id, dimension_id, text = fact.semantic_key
+    return resource_entity_unique_id(entry_id, fact.resource_id, element_id, ({"id": dimension_id, "value": {"kind": "text", "text": text}},))
 def load_pv_descriptor_store(raw: object, *, entry_id: str, asset_ref: str) -> tuple[PVM2MDescriptor, ...]:
     if raw is None: return ()
     store = _map(raw, {"schema_version", "asset_ref", "descriptors"}, "descriptor store")
     if store["asset_ref"] != asset_ref: return ()
-    if isinstance(store["schema_version"], bool) or not isinstance(store["schema_version"], int) or store["schema_version"] not in {0, _DESCRIPTOR_SCHEMA_VERSION} or not isinstance(store["descriptors"], list) or len(store["descriptors"]) > M2M_MAX_FACTS: raise PVM2MProtocolError("unsupported descriptor store")
+    if isinstance(store["schema_version"], bool) or store["schema_version"] != _DESCRIPTOR_SCHEMA_VERSION or not isinstance(store["descriptors"], list) or len(store["descriptors"]) > M2M_MAX_FACTS: raise PVM2MProtocolError("unsupported descriptor store")
     result = []
     for raw_descriptor in store["descriptors"]:
-        if store["schema_version"] == 0:
-            item = _map(raw_descriptor, {"fact_id", "dimension_key", "dimension_value", "unique_id"}, "legacy descriptor")
-            dimension = (_text(item["dimension_key"], "legacy descriptor"), _text(item["dimension_value"], "legacy descriptor"))
-        else:
-            item = _map(raw_descriptor, {"fact_id", "dimension", "unique_id"}, "descriptor")
-            raw_dimension = item["dimension"]
-            if isinstance(raw_dimension, Mapping) and set(raw_dimension) == {"kind", "value"}:
-                dimension = (_text(raw_dimension["kind"], "descriptor"), _text(raw_dimension["value"], "descriptor"))
-            elif isinstance(raw_dimension, Mapping) and len(raw_dimension) == 1:
-                kind, value = next(iter(raw_dimension.items()))
-                wire_kind = _text(kind, "descriptor")
-                kind = {"scope": "scope", "phase": "phase", "phasePair": "phase_pair", "inputId": "input_id", "sensorId": "sensor_id"}.get(wire_kind)
-                if kind is None: raise PVM2MProtocolError("invalid descriptor dimension")
-                dimension = (kind, _text(value, "descriptor"))
-            else: raise PVM2MProtocolError("invalid descriptor dimension")
-        descriptor = PVM2MDescriptor(_text(item["fact_id"], "descriptor"), dimension, _text(item["unique_id"], "descriptor", 255))
-        _validate_descriptor_dimension(descriptor.dimension)
-        if descriptor.fact_id not in _DESCRIPTOR_DIMENSIONS or descriptor.dimension[0] not in _DESCRIPTOR_DIMENSIONS[descriptor.fact_id]: raise PVM2MProtocolError("unsupported descriptor identity")
-        if not descriptor.unique_id.startswith(f"{entry_id}-pv-"): raise PVM2MProtocolError("descriptor unique id belongs to another entry")
+        item = _map(raw_descriptor, {"fact_id", "dimension", "resource_id", "equipment_id", "unique_id"}, "descriptor")
+        raw_dimension = _map(item["dimension"], {"kind", "value"}, "descriptor dimension")
+        dimension = (_text(raw_dimension["kind"], "descriptor"), _text(raw_dimension["value"], "descriptor"))
+        descriptor = PVM2MDescriptor(_text(item["fact_id"], "descriptor"), dimension, _text(item["resource_id"], "descriptor"), _text(item["equipment_id"], "descriptor"), _text(item["unique_id"], "descriptor", 4096))
+        _validate_descriptor_identity(descriptor.fact_id, descriptor.dimension)
+        if not descriptor.unique_id.startswith(quote(entry_id, safe="") + "|"): raise PVM2MProtocolError("descriptor unique id belongs to another entry")
         result.append(descriptor)
     if len({item.key for item in result}) != len(result) or len({item.unique_id for item in result}) != len(result): raise PVM2MProtocolError("duplicate descriptor")
     return tuple(result)
 def serialize_pv_descriptor_store(asset_ref: str, descriptors: Sequence[PVM2MDescriptor]) -> dict[str, object]:
     if len(descriptors) > M2M_MAX_FACTS or len({item.key for item in descriptors}) != len(descriptors) or len({item.unique_id for item in descriptors}) != len(descriptors): raise PVM2MProtocolError("invalid descriptor store")
-    return {"schema_version": _DESCRIPTOR_SCHEMA_VERSION, "asset_ref": asset_ref, "descriptors": [{"fact_id": item.fact_id, "dimension": {"kind": item.dimension[0], "value": item.dimension[1]}, "unique_id": item.unique_id} for item in descriptors]}
+    return {"schema_version": _DESCRIPTOR_SCHEMA_VERSION, "asset_ref": asset_ref, "descriptors": [{"fact_id": item.fact_id, "dimension": {"kind": item.dimension[0], "value": item.dimension[1]}, "resource_id": item.resource_id, "equipment_id": item.equipment_id, "unique_id": item.unique_id} for item in descriptors]}
 async def async_persist_pv_descriptor_store(hass: object, entry: object, *, asset_ref: str, descriptors: Sequence[PVM2MDescriptor]) -> None:
     options = dict(getattr(entry, "options", {}) or {}); store = serialize_pv_descriptor_store(asset_ref, descriptors)
     if options.get(CONF_PV_M2M_DESCRIPTORS) != store:
@@ -421,8 +459,8 @@ class HelianthusPVM2MCoordinator(DataUpdateCoordinator[PVM2MCoordinatorData]):
         except PVM2MProtocolError: return PVM2MCoordinatorData(previous.descriptors, previous.facts, False, "contract_failure")
         descriptors = list(previous.descriptors); known = {item.key for item in descriptors}
         for fact in snapshot.facts:
-            if fact.key not in known and len(descriptors) < M2M_MAX_FACTS:
-                descriptor = PVM2MDescriptor(fact.fact_id, fact.dimension, build_pv_unique_id(self._entry_id, self.asset_ref, fact.fact_id, fact.dimension)); descriptors.append(descriptor); known.add(descriptor.key)
+            if fact.key not in known and snapshot.equipment_id is not None and len(descriptors) < M2M_MAX_FACTS:
+                descriptor = PVM2MDescriptor(fact.fact_id, fact.dimension, fact.resource_id, snapshot.equipment_id, build_pv_unique_id(self._entry_id, fact)); descriptors.append(descriptor); known.add(descriptor.key)
         descriptors_tuple = tuple(descriptors)
         if descriptors_tuple != previous.descriptors: await self._persist(descriptors_tuple)
         self.data = PVM2MCoordinatorData(descriptors_tuple, {fact.key: fact for fact in snapshot.facts}, True, None); return self.data

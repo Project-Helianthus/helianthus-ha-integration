@@ -139,7 +139,9 @@ def test_descriptor_persistence_preserves_unrelated_options_without_forcing_relo
     descriptor = pv_m2m.PVM2MDescriptor(
         fact_id="pv.ac.power.active",
         dimension=("scope", "total"),
-        unique_id="entry-1-pv-published",
+        resource_id="inverter-1",
+        equipment_id="inverter-1",
+        unique_id="entry-1|inverter-1|published",
     )
     before = pv_m2m.pv_m2m_option_signature(entry.options)
 

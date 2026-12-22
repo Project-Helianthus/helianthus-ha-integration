@@ -12,10 +12,15 @@ import pytest
 from runtime_fixtures import entry_runtime
 from test_sensor import _FakeCoordinator, _FakeEntry, _FakeHass, sensor_platform
 from test_semantic_snapshot_client import asset, value, digest, point
+from homeassistant.helpers import device_registry
 from custom_components.helianthus.semantic_snapshot_coordinator import SemanticSnapshotCoordinator
-from custom_components.helianthus.semantic_snapshot_sensors import (
-    DESCRIPTORS, SemanticSnapshotSensor, semantic_unique_id,
+from custom_components.helianthus.resource_identity import (
+    resource_device_identifier, resource_entity_unique_id,
 )
+from custom_components.helianthus.semantic_snapshot_sensors import (
+    DESCRIPTORS, SemanticSnapshotSensor, setup_semantic_snapshot_sensors,
+)
+from semantic_graph_fixtures import Graph, equipment_of
 
 
 ROWS = (
@@ -28,7 +33,7 @@ ROWS = (
 def readable(pack, version, fact_id, dimension_id, unit, *, number="125", exponent=-1):
     record = asset(pack)
     key = {"pack_id": "helianthus.pack." + pack, "pack_version": version,
-           "fact_id": fact_id, "dimensions": [{"id": dimension_id, "value": value("text", "scope:synthetic")} ]}
+           "fact_id": fact_id, "dimensions": [{"id": dimension_id, "value": value("text", "resource:" + pack)} ]}
     fact = record["snapshot"]["facts"][0]
     fact["key"] = deepcopy(key)
     candidate = fact["candidates"][0]
@@ -67,24 +72,43 @@ def readable(pack, version, fact_id, dimension_id, unit, *, number="125", expone
     return record
 
 
+def readable_at_display_zero(descriptor):
+    row = (descriptor.pack_id.rsplit(".", 1)[-1], descriptor.pack_version,
+           descriptor.fact_id, descriptor.dimension_id, descriptor.unit)
+    number, exponent = ("27315", -2) if descriptor.unit == "unit.kelvin" else ("0", 0)
+    return readable(*row, number=number, exponent=exponent)
+
+
 class Client:
-    def __init__(self, records):
+    """Serve the records of ``payload`` and the graph documents derived from them."""
+
+    def __init__(self, records, **graph):
         self.payload = {"semantic_snapshot": {"assets": records}}
+        self.graph = graph
         self.calls = []
 
-    async def execute(self, query, variables):
+    async def execute(self, query, variables=None):
         self.calls.append((query, variables))
         if isinstance(self.payload, Exception):
             raise self.payload
-        return self.payload
+        records = self.payload["semantic_snapshot"]["assets"]
+        reply = Graph(records, **self.graph).answer(query)
+        if reply is not None:
+            return reply
+        return {"semantic_snapshot": {"assets": [
+            record for record in records if record["asset_id"] in variables["asset_ids"]]}}
+
+    @property
+    def details(self):
+        return [variables["asset_ids"] for query, variables in self.calls if "semantic_snapshot(" in query]
 
 
-def setup(records, runtime=None):
+def setup(records, runtime=None, **graph):
     async def exercise():
-        client = Client(records)
+        client = Client(records, **graph)
         ha = _FakeHass()
         ha.async_create_task = asyncio.create_task
-        coordinator = SemanticSnapshotCoordinator(ha, client, tuple(r["asset_id"] for r in records))
+        coordinator = SemanticSnapshotCoordinator(ha, client)
         await coordinator.async_request_refresh()
         assert coordinator.last_update_success, coordinator.last_exception
         entry = _FakeEntry("entry-1", {"device_coordinator": _FakeCoordinator([]),
@@ -117,17 +141,14 @@ def test_real_setup_coherent_refresh_zero_unknown_loss_and_recovery():
     refresh(coordinator)
     assert observed == [(Decimal(0),) * 3]
     assert all(e.available for e in sensors)
-    assert len(client.calls) == 2
-    assert all("semantic_snapshot(asset_ids:" in query for query, _ in client.calls)
+    assert client.details == [["asset:pv", "asset:storage", "asset:infrastructure"]] * 2
     assert all(not hasattr(e, "async_set_native_value") for e in sensors)
 
     failed = deepcopy(client.payload)
     failed["semantic_snapshot"]["assets"][0] = {
         "asset_id": "asset:pv", "snapshot": None, "evaluation": None, "projection": None,
         "selections": [], "unavailable_reason": "semantic.read.reason.asset_unknown"}
-    failed["semantic_snapshot"]["assets"][1]["projection"]["dispositions"][0].update(
-        outcome="transformed", loss=[{"kind": "precision", "source_items": [],
-                                     "description": "synthetic loss", "reversible": False}])
+    failed["semantic_snapshot"]["assets"][1]["evaluation"]["facts"][0].update(freshness="stale")
     client.payload = failed
     refresh(coordinator)
     assert [e.available for e in sensors] == [False, False, True]
@@ -149,7 +170,7 @@ def test_real_setup_coherent_refresh_zero_unknown_loss_and_recovery():
 @pytest.mark.parametrize("axis,invalid", [
     ("qualification", "unknown"), ("promotion", "unpromoted"), ("validity", "bad"),
     ("availability", "unavailable"), ("evaluatedFreshness", "unknown"),
-    ("evaluatedAvailability", "withdrawn"), ("value", None), ("outcome", "withheld"),
+    ("evaluatedAvailability", "withdrawn"), ("value", None),
     ("conflicts", True), ("alternatives", True), ("unit", "unit.volt"),
     ("range", "10000001"),
 ])
@@ -165,8 +186,6 @@ def test_admission_axes_fail_closed_without_identity_churn(axis, invalid):
         candidate["quality"][axis] = invalid
     elif axis == "value":
         candidate["value"] = invalid
-    elif axis == "outcome":
-        record["projection"]["dispositions"][0].update(outcome=invalid, reason="reason.synthetic")
     elif axis.startswith("evaluated"):
         record["evaluation"]["facts"][0][
             "freshness" if axis == "evaluatedFreshness" else "effective_availability"] = invalid
@@ -198,9 +217,7 @@ def test_legacy_rows_never_create_duplicate_entities():
     for descriptor in DESCRIPTORS:
         if not descriptor.legacy_covered:
             continue
-        row = (descriptor.pack_id.rsplit(".", 1)[-1], descriptor.pack_version,
-               descriptor.fact_id, descriptor.dimension_id, descriptor.unit)
-        record = readable(*row)
+        record = readable_at_display_zero(descriptor)
         owner = {"helianthus.pack.pv": "pv_m2m_coordinator",
                  "helianthus.pack.storage": "storage_m2m_coordinator",
                  "helianthus.pack.evse": "evse_m2m_coordinator"}[descriptor.pack_id]
@@ -234,47 +251,132 @@ def test_discovery_after_empty_read_retains_omitted_keys_and_listener_cleanup():
     assert coordinator._listeners == []
 
 
-@pytest.mark.parametrize("component", ["entry", "asset", "pack_id", "pack_version", "fact_id", "dimensionId", "dimensionValue", "dimensionKind"])
-def test_complete_identity_components(component):
-    key = readable(*ROWS[0])["snapshot"]["facts"][0]["key"]
-    identity = semantic_unique_id("entry", "asset", key)
-    changed = deepcopy(key)
-    entry, asset_id = "entry", "asset"
-    if component == "entry":
-        entry = "other-entry"
-    elif component == "asset":
-        asset_id = "other-asset"
-    elif component in ("pack_id", "pack_version", "fact_id"):
-        changed[component] += "-other"
-    elif component == "dimensionId":
-        changed["dimensions"][0]["id"] += ".other"
-    elif component == "dimensionValue":
-        changed["dimensions"][0]["value"] = value("text", "other")
-    else:
-        changed["dimensions"][0]["value"] = value("boolean", False)
-    assert semantic_unique_id(entry, asset_id, changed) != identity
+def _identity(key, resource="resource:one", entry="entry"):
+    return resource_entity_unique_id(entry, resource, key["fact_id"], key["dimensions"])
 
 
-def test_identity_canonical_order_typed_dimensions_delimiter_and_restart():
-    key = readable(*ROWS[0])["snapshot"]["facts"][0]["key"]
-    key["dimensions"].append({"id": "dimension.extra", "value": value("boolean", False)})
-    identity = semantic_unique_id("entry|asset", "other", key)
-    assert identity != semantic_unique_id("entry", "asset|other", key)
-    reordered = deepcopy(key)
-    reordered["dimensions"].reverse()
-    assert semantic_unique_id("entry|asset", "other", reordered) == identity
-    for index in range(2):
-        changed = deepcopy(key)
-        changed["dimensions"][index]["id"] += ".other"
-        assert semantic_unique_id("entry|asset", "other", changed) != identity
-        changed = deepcopy(key)
-        changed["dimensions"][index]["value"] = value("boolean", True)
-        assert semantic_unique_id("entry|asset", "other", changed) != identity
-    identities = []
-    for _ in range(2):
-        _, _, _, entities = setup([readable(*ROWS[0])])
-        identities.append(shared(entities)[0]._attr_unique_id)
-    assert identities[0] == identities[1]
+def test_the_pack_version_and_the_asset_are_not_part_of_the_entity_identity():
+    """One entity survives a pack-version change, a restart and a new observing asset."""
+    first = readable(*ROWS[1])
+    client, coordinator, _, entities = setup([first])
+    sensor, = shared(entities)
+    key = sensor._key
+    assert sensor._attr_unique_id == _identity(key, "resource:storage", "entry-1")
+    upgraded = readable("storage", "1.2.0", *ROWS[1][2:], number="375")
+    client.payload = {"semantic_snapshot": {"assets": [upgraded]}}
+    refresh(coordinator)
+    assert shared(entities) == [sensor]
+    assert sensor.available and sensor.native_value == Decimal("37.5")
+    _, _, _, restarted = setup([upgraded])
+    again, = shared(restarted)
+    assert again._attr_unique_id == sensor._attr_unique_id
+    assert again.device_info == sensor.device_info
+    observer = _as_asset(upgraded, "asset:observer", resource="resource:storage")
+    moved, = shared(setup([observer])[3])
+    assert (moved._attr_unique_id, moved.device_info) == (sensor._attr_unique_id, sensor.device_info)
+
+
+@pytest.mark.parametrize(
+    "pack, version, fact, dimension, wire_unit, coefficient, exponent, display, unit, device_class, state_class",
+    [
+        ("pv", "1.0.0", "pv.energy.generated", "pv.dimension.system", "unit.joule",
+         "26316", 3, "7.31", "kWh", "energy", "total"),
+        ("pv", "1.0.0", "pv.energy.generated", "pv.dimension.system", "unit.joule",
+         "36", 17, "1000000000000", "kWh", "energy", "total"),
+        ("pv", "1.0.0", "pv.temperature.inverter", "pv.dimension.inverter", "unit.kelvin",
+         "22315", -2, "-50", "°C", "temperature", "measurement"),
+        ("pv", "1.0.0", "pv.temperature.inverter", "pv.dimension.inverter", "unit.kelvin",
+         "47315", -2, "200", "°C", "temperature", "measurement"),
+        ("storage", "1.1.0", "storage.state.soc", "storage.dimension.pack", "unit.ratio",
+         "125", -3, "12.5", "%", None, "measurement"),
+        ("storage", "1.1.0", "storage.state.soh", "storage.dimension.pack", "unit.ratio",
+         "1", 0, "100", "%", None, "measurement"),
+        ("storage", "1.1.0", "storage.energy.charged", "storage.dimension.pack", "unit.joule",
+         "36", 5, "1", "kWh", "energy", "total"),
+        ("storage", "1.1.0", "storage.energy.discharged", "storage.dimension.pack", "unit.joule",
+         "9", 5, "0.25", "kWh", "energy", "total"),
+        ("storage", "1.1.0", "storage.temperature.pack", "storage.dimension.pack", "unit.kelvin",
+         "23315", -2, "-40", "°C", "temperature", "measurement"),
+        ("storage", "1.1.0", "storage.temperature.cell", "storage.dimension.cell", "unit.kelvin",
+         "29815", -2, "25", "°C", "temperature", "measurement"),
+        ("storage", "1.1.0", "storage.temperature.cell", "storage.dimension.cell", "unit.kelvin",
+         "0", 0, "-273.15", "°C", "temperature", "measurement"),
+        ("storage", "1.1.0", "storage.capacity.charge", "storage.dimension.pack", "unit.ampere_hour",
+         "125", -1, "12.5", "Ah", None, "measurement"),
+        ("infrastructure", "1.0.0", "infrastructure.energy.import", "infrastructure.dimension.meter", "unit.joule",
+         "12", 5, "0.333333333333", "kWh", "energy", "total"),
+        ("infrastructure", "1.0.0", "infrastructure.energy.export", "infrastructure.dimension.meter", "unit.joule",
+         "24", 5, "0.666666666667", "kWh", "energy", "total"),
+        ("evse", "1.0.0", "evse.energy.session", "evse.dimension.session", "unit.joule",
+         "0", 0, "0", "kWh", "energy", "total"),
+        ("evse", "1.0.0", "evse.energy.lifetime", "evse.dimension.meter", "unit.joule",
+         "36", 17, "1000000000000", "kWh", "energy", "total"),
+    ],
+)
+def test_generic_sensor_converts_canonical_wire_values(
+    pack, version, fact, dimension, wire_unit, coefficient, exponent, display, unit, device_class, state_class,
+):
+    record = readable(pack, version, fact, dimension, wire_unit, number=coefficient, exponent=exponent)
+    with localcontext() as context:
+        context.prec = 2
+        _, coordinator, _, entities = setup([record])
+        sensor, = shared(entities)
+        assert sensor.available
+        assert sensor.native_value == Decimal(display)
+        assert sensor._attr_native_unit_of_measurement == unit
+        assert sensor._attr_device_class == device_class
+        assert sensor._attr_state_class == state_class
+        raw = coordinator.data.assets[0]["snapshot"]["facts"][0]["candidates"][0]["value"]
+        assert raw["quantity"]["unit"] == wire_unit
+        assert raw["quantity"]["number"] == Decimal(f"{coefficient}e{exponent}")
+
+
+@pytest.mark.parametrize(
+    "row, valid, invalid",
+    [
+        (("pv", "1.0.0", "pv.energy.generated", "pv.dimension.system"),
+         ("unit.joule", "26316", 3), ("unit.kilowatt_hour", "731", -2)),
+        (("pv", "1.0.0", "pv.energy.generated", "pv.dimension.system"),
+         ("unit.joule", "26316", 3), ("unit.joule", "-1", -18)),
+        (("pv", "1.0.0", "pv.energy.generated", "pv.dimension.system"),
+         ("unit.joule", "26316", 3), ("unit.joule", "3600000000000000001", 0)),
+        (("pv", "1.0.0", "pv.temperature.inverter", "pv.dimension.inverter"),
+         ("unit.kelvin", "29815", -2), ("unit.celsius", "25", 0)),
+        (("pv", "1.0.0", "pv.temperature.inverter", "pv.dimension.inverter"),
+         ("unit.kelvin", "29815", -2), ("unit.kelvin", "223149", -3)),
+        (("pv", "1.0.0", "pv.temperature.inverter", "pv.dimension.inverter"),
+         ("unit.kelvin", "29815", -2), ("unit.kelvin", "473151", -3)),
+        (("storage", "1.1.0", "storage.state.soc", "storage.dimension.pack"),
+         ("unit.ratio", "125", -3), ("unit.percent", "125", -1)),
+        (("storage", "1.1.0", "storage.state.soc", "storage.dimension.pack"),
+         ("unit.ratio", "125", -3), ("unit.ratio", "1001", -3)),
+        (("storage", "1.1.0", "storage.temperature.pack", "storage.dimension.pack"),
+         ("unit.kelvin", "29815", -2), ("unit.kelvin", "-1", -18)),
+        (("storage", "1.1.0", "storage.temperature.cell", "storage.dimension.cell"),
+         ("unit.kelvin", "29815", -2), ("unit.kelvin", "-1", -18)),
+    ],
+)
+def test_generic_sensor_rejects_bad_wire_value_without_disrupting_peer(row, valid, invalid):
+    def record(values):
+        unit, coefficient, exponent = values
+        return readable(*row, unit, number=coefficient, exponent=exponent)
+
+    peer = _as_asset(readable(*ROWS[2]), "asset:peer")
+    client, coordinator, _, entities = setup([record(valid), peer])
+    subject, other = shared(entities)
+    identity = subject._attr_unique_id
+    original = subject.native_value
+
+    client.payload = {"semantic_snapshot": {"assets": [record(invalid), peer]}}
+    refresh(coordinator)
+    assert coordinator.last_update_success, coordinator.last_exception
+    assert subject.native_value is None and not subject.available
+    assert other.native_value == Decimal("12.5") and other.available
+
+    client.payload = {"semantic_snapshot": {"assets": [record(valid), peer]}}
+    refresh(coordinator)
+    assert subject.available and subject.native_value == original
+    assert subject._attr_unique_id == identity
 
 
 def test_decimal_is_exact_even_with_small_ambient_context():
@@ -317,9 +419,7 @@ def test_native_admission_is_independent_of_exact_projection(axis):
 
 @pytest.mark.parametrize("descriptor", [d for d in DESCRIPTORS if not d.legacy_covered], ids=lambda d: d.fact_id)
 def test_each_uncovered_public_mapping_has_a_read_only_sensor(descriptor):
-    row = (descriptor.pack_id.rsplit(".", 1)[-1], descriptor.pack_version,
-           descriptor.fact_id, descriptor.dimension_id, descriptor.unit)
-    _, _, _, entities = setup([readable(*row, number="0", exponent=0)])
+    _, _, _, entities = setup([readable_at_display_zero(descriptor)])
     sensor, = shared(entities)
     assert sensor.available
     expected = Decimal(0) if descriptor.unit else descriptor.symbols[0]
@@ -331,13 +431,9 @@ def test_each_uncovered_public_mapping_has_a_read_only_sensor(descriptor):
 
 def test_same_fact_on_distinct_assets_and_dimensions_stays_distinct():
     first = readable(*ROWS[0])
-    second = deepcopy(first)
-    second["asset_id"] = second["snapshot"]["asset_id"] = "asset:other"
-    second["snapshot"]["facts"][0]["asset_id"] = "asset:other"
-    second["snapshot"]["bindings"][0]["asset_id"] = "asset:other"
-    second["snapshot"]["identity_links"][0]["asset_id"] = "asset:other"
+    second = _as_asset(first, "asset:other")
     fact = deepcopy(first["snapshot"]["facts"][0])
-    fact["key"]["dimensions"][0]["value"]["text"] = "scope:other"
+    fact["key"]["dimensions"][0]["value"]["text"] = "resource:other-input"
     fact["candidates"][0]["key"] = deepcopy(fact["key"])
     fact["candidates"][0]["candidate_id"] = "candidate:other"
     first["snapshot"]["facts"].append(fact)
@@ -349,12 +445,12 @@ def test_same_fact_on_distinct_assets_and_dimensions_stays_distinct():
     sensors = shared(entities)
     assert len(sensors) == len({e._attr_unique_id for e in sensors}) == 3
     assert all(e.available for e in sensors)
-    assert len({e._attr_name for e in sensors}) == 3
-    for sensor in sensors:
-        assert sensor._asset_id in sensor._attr_name
-        dimension = sensor._key["dimensions"][0]
-        assert dimension["id"] in sensor._attr_name
-        assert dimension["value"]["text"] in sensor._attr_name
+    names = {(e._attr_translation_key, e._attr_translation_placeholders["component"]) for e in sensors}
+    assert names == {("pv_dc_power", component) for component in (
+        "resource:pv", "resource:other-input", "resource:other")}
+    devices = [e.device_info["identifiers"] for e in sensors]
+    assert devices[0] == devices[1] == {resource_device_identifier("entry-1", equipment_of("asset:pv"))}
+    assert devices[2] == {resource_device_identifier("entry-1", equipment_of("asset:other"))}
 
 
 @pytest.mark.parametrize("member,invalid", [("namespace", "status.other"), ("token", "unknown"), ("known", False)])
@@ -395,7 +491,7 @@ def test_typed_dimension_values_are_lossless_identity_components(left, right):
     key["dimensions"][0]["value"] = left
     changed = deepcopy(key)
     changed["dimensions"][0]["value"] = right
-    assert semantic_unique_id("entry", "asset", key) != semantic_unique_id("entry", "asset", changed)
+    assert _identity(key) != _identity(changed)
 
 
 def test_refresh_provenance_changes_do_not_rekey_entity():
@@ -418,6 +514,7 @@ def test_shared_setup_keeps_existing_pv_entities_and_ids():
     from test_pv_unknown_zero import _PVConsumer, _pv_payload
     consumer = _PVConsumer()
     consumer.update(_pv_payload())
+    assert len(consumer.coordinator.data.descriptors) == 2
     legacy = SimpleNamespace(data=consumer.coordinator.data, asset_ref="asset:pv",
                              async_add_listener=lambda listener: lambda: None)
     covered = readable("pv", "1.0.0", "pv.ac.aggregate_active_power", "pv.dimension.inverter", "unit.watt")
@@ -429,18 +526,26 @@ def test_shared_setup_keeps_existing_pv_entities_and_ids():
     assert len(sensors) == 2
 
 
-def test_pack_valid_empty_dimension_text_is_not_missing():
-    record = readable(*ROWS[2])
-    fact = record["snapshot"]["facts"][0]
-    fact["key"]["dimensions"][0]["value"]["text"] = ""
-    fact["candidates"][0]["key"] = deepcopy(fact["key"])
-    record["projection"]["dispositions"][0]["source_keys"] = [deepcopy(fact["key"])]
-    _, _, _, entities = setup([record])
-    sensor, = shared(entities)
-    assert sensor.available and sensor.native_value == Decimal("12.5")
+def test_an_element_that_a_consumer_shows_is_not_created_again_for_another_observer():
+    """Fields varied: the observing asset, and whether the consumer shows this key or another one."""
+    row = ("pv", "1.0.0", "pv.ac.frequency", "pv.dimension.inverter", "unit.hertz")
+    record = _as_asset(readable(*row), "asset:observer")
+    sensor, = shared(setup([record])[3])
+    for shown, count in ((sensor._attr_unique_id, 0), (sensor._attr_unique_id + "x", 1)):
+        consumer = SimpleNamespace(
+            asset_ref="asset:bound", data=SimpleNamespace(descriptors=(SimpleNamespace(unique_id=shown),)))
+        runtime = SimpleNamespace(
+            services=SimpleNamespace(pv_m2m_coordinator=consumer), listeners=SimpleNamespace(unsub_listeners=[]),
+            semantic_snapshot_coordinator=sensor.coordinator)
+        assert len(setup_semantic_snapshot_sensors(runtime, "entry-1", None)) == count
 
 
-@pytest.mark.parametrize("axis", ["qualification", "promotion", "value", "projection", "source", "freshness"])
+def test_fact_without_a_listed_resource_creates_no_entity():
+    record = _as_asset(readable(*ROWS[2]), "asset:infrastructure", resource="")
+    assert shared(setup([record])[3]) == []
+
+
+@pytest.mark.parametrize("axis", ["qualification", "promotion", "value", "source", "freshness"])
 def test_discovery_waits_for_first_admitted_reading(axis):
     admitted = readable(*ROWS[0])
     rejected = deepcopy(admitted)
@@ -451,9 +556,6 @@ def test_discovery_waits_for_first_admitted_reading(axis):
         candidate["quality"][axis] = "unpromoted"
     elif axis == "value":
         candidate["value"] = None
-    elif axis == "projection":
-        rejected["projection"]["dispositions"][0].update(
-            outcome="withheld", reason="reason.synthetic")
     elif axis == "source":
         rejected["snapshot"]["sources"][0]["state"] = "retired"
     else:
@@ -480,8 +582,14 @@ def test_operation_argument_fields_have_no_measurement_state_class():
     assert all(d.state_class is None for d in limits)
 
 
-def _as_asset(record, asset_id):
+def _as_asset(record, asset_id, *, resource=None):
+    """Copy a record to another asset, whose fact then describes another resource."""
     record = deepcopy(record)
+    text = "resource:" + asset_id.removeprefix("asset:") if resource is None else resource
+    fact = record["snapshot"]["facts"][0]
+    for key in (fact["key"], fact["candidates"][0]["key"],
+                *record["projection"]["dispositions"][0]["source_keys"]):
+        key["dimensions"][0]["value"]["text"] = text
     record["asset_id"] = record["snapshot"]["asset_id"] = asset_id
     record["snapshot"]["facts"][0]["asset_id"] = asset_id
     record["snapshot"]["bindings"][0]["asset_id"] = asset_id
@@ -495,17 +603,18 @@ def _legacy(asset_ref):
 
 
 PV_AC = ("pv", "1.0.0", "pv.ac.voltage", "pv.dimension.phase", "unit.volt")
-STORAGE_SOC = ("storage", "1.1.0", "storage.state.soc", "storage.dimension.pack", "unit.percent")
+STORAGE_SOC = ("storage", "1.1.0", "storage.state.soc", "storage.dimension.pack", "unit.ratio")
 METER_ENERGY = ("infrastructure", "1.0.0", "infrastructure.energy.import",
-                "infrastructure.dimension.meter", "unit.kilowatt_hour")
+                "infrastructure.dimension.meter", "unit.joule")
 GRID_FREQUENCY = ("infrastructure", "1.0.0", "infrastructure.ac.frequency",
                   "infrastructure.dimension.grid_connection", "unit.hertz")
 
 
 def _site():
     return [_as_asset(readable(*PV_AC), "asset:pv-1"), _as_asset(readable(*PV_AC), "asset:pv-2"),
-            _as_asset(readable(*PV_AC), "asset:pv-3"), _as_asset(readable(*STORAGE_SOC), "asset:battery"),
-            _as_asset(readable(*METER_ENERGY), "asset:meter")]
+            _as_asset(readable(*PV_AC), "asset:pv-3"),
+            _as_asset(readable(*STORAGE_SOC, number="125", exponent=-3), "asset:battery"),
+            _as_asset(readable(*METER_ENERGY, number="45", exponent=6), "asset:meter")]
 
 
 def test_multi_asset_site_creates_one_entity_and_device_per_asset():
@@ -518,8 +627,11 @@ def test_multi_asset_site_creates_one_entity_and_device_per_asset():
     devices = {e._asset_id: e.device_info for e in sensors}
     assert len({tuple(sorted(d["identifiers"])) for d in devices.values()}) == 5
     assert {a: d["model"] for a, d in devices.items()} == {
-        "asset:pv-1": "Inverter", "asset:pv-2": "Inverter", "asset:pv-3": "Inverter",
-        "asset:battery": "Battery", "asset:meter": "Meter"}
+        "asset:pv-1": "Equipment", "asset:pv-2": "Equipment", "asset:pv-3": "Equipment",
+        "asset:battery": "Battery pack", "asset:meter": "Meter"}
+    assert devices["asset:battery"] == {
+        "identifiers": {resource_device_identifier("entry-1", "resource:battery")},
+        "manufacturer": "Helianthus", "model": "Battery pack", "name": "Battery pack resource:battery"}
 
 
 def test_grid_connection_asset_is_classed_separately_from_meter():
@@ -564,16 +676,20 @@ def test_unique_ids_are_unchanged_by_device_grouping_and_binding():
     _, _, _, plain = setup(site)
     _, _, _, bound = setup(site, {"pv_m2m_coordinator": _legacy("asset:pv-2")})
     for sensor in shared(plain):
-        key = sensor._key
-        assert sensor._attr_unique_id == semantic_unique_id("entry-1", sensor._asset_id, key)
+        resource = "resource:" + sensor._asset_id.removeprefix("asset:")
+        assert sensor._attr_unique_id == _identity(sensor._key, resource, "entry-1")
     surviving = {e._asset_id: e._attr_unique_id for e in shared(bound)}
     assert surviving == {e._asset_id: e._attr_unique_id for e in shared(plain)
                          if e._asset_id in surviving}
 
 
-@pytest.mark.parametrize("row", [PV_AC, STORAGE_SOC, METER_ENERGY])
-def test_withheld_fact_is_unavailable_never_zero(row):
-    client, coordinator, _, entities = setup([readable(*row)])
+@pytest.mark.parametrize("row,number,exponent", [
+    (PV_AC, "125", -1),
+    (STORAGE_SOC, "125", -3),
+    (METER_ENERGY, "45", 6),
+])
+def test_withheld_fact_is_unavailable_never_zero(row, number, exponent):
+    client, coordinator, _, entities = setup([readable(*row, number=number, exponent=exponent)])
     sensor = shared(entities)[0]
     assert sensor.available and sensor.native_value is not None
     for freshness, availability in (("stale", "available"), ("fresh", "unavailable")):
@@ -583,31 +699,57 @@ def test_withheld_fact_is_unavailable_never_zero(row):
         assert not sensor.available and sensor.native_value is None
 
 
-def test_more_than_32_asset_ids_are_rejected():
-    from custom_components.helianthus.semantic_snapshot_coordinator import semantic_asset_ids
-    ids = [f"asset:{index}" for index in range(33)]
-    assert len(semantic_asset_ids(SimpleNamespace(options={"semantic_asset_ids": ids[:32]}, data={}))) == 32
-    with pytest.raises(ValueError):
-        semantic_asset_ids(SimpleNamespace(options={"semantic_asset_ids": ids}, data={}))
+def test_details_are_read_in_requests_of_at_most_32_assets():
+    records = [_as_asset(readable(*METER_ENERGY, number="45", exponent=6), f"asset:meter-{index}")
+               for index in range(33)]
+    client, _, _, entities = setup(records)
+    assert [len(asset_ids) for asset_ids in client.details] == [32, 1]
+    assert len(shared(entities)) == 33
 
 
-def test_legacy_bound_asset_shares_its_legacy_device_with_shared_sensors():
-    from custom_components.helianthus.pv_m2m import build_pv_device_identifier
-    from custom_components.helianthus.storage_m2m import build_storage_device_identifier
-    covered = readable(*PV_AC)
-    uncovered = readable("pv", "1.0.0", "pv.dc.power", "pv.dimension.input", "unit.watt")
-    fact = deepcopy(uncovered["snapshot"]["facts"][0])
-    fact["candidates"][0]["candidate_id"] = "candidate:uncovered"
-    covered["snapshot"]["facts"].append(fact)
-    evaluated = deepcopy(covered["evaluation"]["facts"][0])
-    evaluated["candidate_id"] = "candidate:uncovered"
-    covered["evaluation"]["facts"].append(evaluated)
-    covered["projection"]["requested"].append({"kind": "fact", "item_id": "pv.dc.power"})
-    covered["projection"]["dispositions"].append(deepcopy(uncovered["projection"]["dispositions"][0]))
-    other = _as_asset(readable(*PV_AC), "asset:pv-other")
-    asset_id = covered["asset_id"]
-    _, _, _, entities = setup([covered, other], {"pv_m2m_coordinator": _legacy(asset_id)})
-    ids = {e._asset_id: next(iter(e.device_info["identifiers"])) for e in shared(entities)}
-    assert ids[asset_id] == build_pv_device_identifier("entry-1", asset_id)
-    assert ids["asset:pv-other"] != build_pv_device_identifier("entry-1", "asset:pv-other")
-    assert build_storage_device_identifier("entry-1", asset_id) != ids[asset_id]
+def test_a_new_asset_appears_without_an_option_change():
+    first, second = _site()[3:]
+    client, coordinator, _, entities = setup([first])
+    assert [e._asset_id for e in shared(entities)] == ["asset:battery"]
+    client.payload = {"semantic_snapshot": {"assets": [first, second]}}
+    refresh(coordinator)
+    assert [e._asset_id for e in shared(entities)] == ["asset:battery", "asset:meter"]
+
+
+@pytest.mark.parametrize("reason", ["source_unavailable", "publication_withheld", "excluded", "ungraphed"])
+def test_an_asset_left_out_of_the_cut_is_unavailable_with_the_reason_of_the_cut(reason):
+    first, second = _site()[3:]
+    client, coordinator, _, entities = setup([first, second])
+    battery, meter = shared(entities)
+    assert battery.extra_state_attributes == {}
+    client.payload = {"semantic_snapshot": {"assets": [second]}}
+    client.graph = {"not_included": (("asset:battery", reason),)}
+    refresh(coordinator)
+    assert not battery.available and battery.native_value is None
+    assert battery.extra_state_attributes == {"unavailable_reason": reason}
+    assert meter.available and meter.extra_state_attributes == {}
+
+
+def test_a_parent_equipment_is_registered_before_its_child_device():
+    pack = _as_asset(readable(*STORAGE_SOC, number="125", exponent=-3), "asset:battery")
+    parents = {"resource:battery": ("resource:bank", "resource.battery", "asset:battery")}
+    device_registry.async_get(None).created.clear()
+    _, _, _, entities = setup([pack], parents=parents)
+    sensor, = shared(entities)
+    bank = resource_device_identifier("entry-1", "resource:bank")
+    assert sensor.device_info["via_device"] == bank
+    created = [row["identifiers"] for row in device_registry.async_get(None).created]
+    assert created == [{bank}, {resource_device_identifier("entry-1", "resource:battery")}]
+
+
+def test_a_value_of_a_lower_source_never_replaces_the_withheld_home_value():
+    """Another asset observes the same resource; only the home asset's value counts."""
+    home = _as_asset(readable(*METER_ENERGY, number="45", exponent=6), "asset:meter")
+    other = _as_asset(readable(*METER_ENERGY, number="9", exponent=6), "asset:other", resource="resource:meter")
+    client, coordinator, _, entities = setup([home, other])
+    sensor, = shared(entities)
+    assert sensor.native_value == Decimal("12.5")
+    client.payload = deepcopy(client.payload)
+    client.payload["semantic_snapshot"]["assets"][0]["evaluation"]["facts"][0]["freshness"] = "stale"
+    refresh(coordinator)
+    assert not sensor.available and sensor.native_value is None

@@ -12,8 +12,7 @@ import pytest
 from test_sensor import sensor_platform
 from test_pv_m2m import _key, _payload
 from custom_components.helianthus import pv_m2m
-from custom_components.helianthus.asset_device import bound_asset_device
-from runtime_fixtures import build_runtime
+from custom_components.helianthus.asset_device import pv_device
 
 
 POWER = "pv.ac.power.active"
@@ -21,9 +20,9 @@ ENERGY = "pv.energy.active_export_total"
 ASSET = "pv-asset-01"
 
 
-def _pv_payload(*, power="73125", energy="12345", freshness="fresh",
+def _pv_payload(*, power="73125", energy_joules=("44442", 4), freshness="fresh",
                 availability="available"):
-    """Use W at scale -1 and kWh at scale -2 in the existing envelope."""
+    """Use watts and joules in the synthetic envelope."""
     payload = _payload(
         freshness=freshness,
         availability=availability,
@@ -31,8 +30,9 @@ def _pv_payload(*, power="73125", energy="12345", freshness="fresh",
     )
     current = payload["data"]["semantic_pv_current"]
     energy_fact = current["snapshot"]["facts"][0]
+    coefficient, exponent = energy_joules
     energy_fact["candidates"][0]["value"]["quantity"]["number"] = {
-        "coefficient": energy, "exponent10": -2,
+        "coefficient": coefficient, "exponent10": exponent,
     }
     power_fact = deepcopy(energy_fact)
     key = _key("pv.ac.aggregate_active_power", "pv.dimension.inverter", "inverter")
@@ -54,10 +54,10 @@ def _pv_payload(*, power="73125", energy="12345", freshness="fresh",
     selection.update(key=deepcopy(key), selected_candidate="candidate:power")
     current["selections"].append(selection)
     current["projection"]["requested"].append({
-        "item_id": "inverter.ac.power.active", "kind": "fact",
+        "item_id": "projection.gateway.pv.inverter.ac.power.active", "kind": "fact",
     })
     current["projection"]["dispositions"].append({
-        "kind": "fact", "item_id": "inverter.ac.power.active", "outcome": "exact",
+        "kind": "fact", "item_id": "projection.gateway.pv.inverter.ac.power.active", "outcome": "exact",
         "source_keys": [deepcopy(key)], "loss": [],
     })
     return payload
@@ -91,8 +91,7 @@ class _PVConsumer:
                 self.entities[descriptor.fact_id] = sensor_platform.HelianthusPVM2MSensor(
                     coordinator=self.coordinator, entry_id="entry-1",
                     asset_ref=ASSET, descriptor=descriptor,
-                    device=bound_asset_device(
-                        build_runtime({"pv_m2m_coordinator": self.coordinator}).services, "entry-1", ASSET),
+                    device=pv_device("entry-1", ASSET, descriptor),
                 )
 
     def identities(self):
@@ -107,14 +106,14 @@ def test_exact_zero_power_and_energy_are_available_measurements(initial):
     consumer = _PVConsumer()
     if initial:
         consumer.update(_pv_payload())
-    consumer.update(_pv_payload(power="0", energy="0"))
+    consumer.update(_pv_payload(power="0", energy_joules=("0", 0)))
 
-    for fact_id, unit, state_class, scale in (
-        (POWER, "W", "measurement", -1),
-        (ENERGY, "Wh", "total_increasing", -2),
+    for fact_id, resource, unit, state_class, scale in (
+        (POWER, "inverter", "W", "measurement", -1),
+        (ENERGY, "system", "Wh", "total_increasing", 0),
     ):
         entity = consumer.entities[fact_id]
-        fact = consumer.coordinator.data.facts[(fact_id, "scope", "total")]
+        fact = consumer.coordinator.data.facts[(fact_id, "scope", "total", resource)]
         assert entity.available is True
         assert isinstance(entity.native_value, Decimal)
         assert entity.native_value == Decimal(0)
@@ -130,7 +129,7 @@ def test_partial_update_retains_stale_total_and_stable_entity_identity():
     consumer.update(_pv_payload())
     identities = consumer.identities()
     descriptors = consumer.coordinator.data.descriptors
-    previous = consumer.coordinator.data.facts[(ENERGY, "scope", "total")]
+    previous = consumer.coordinator.data.facts[(ENERGY, "scope", "total", "system")]
 
     consumer.update(_pv_payload(power="0", freshness="stale"))
 
@@ -140,7 +139,7 @@ def test_partial_update_retains_stale_total_and_stable_entity_identity():
     assert energy.native_value == Decimal("123450")  # 123.45 kWh -> Wh
     assert energy.available is True
     assert energy.extra_state_attributes["freshness"] == "STALE"
-    retained = consumer.coordinator.data.facts[(ENERGY, "scope", "total")]
+    retained = consumer.coordinator.data.facts[(ENERGY, "scope", "total", "system")]
     assert (retained.value, retained.coefficient, retained.scale, retained.unit,
             retained.quality, retained.origin_ref, retained.freshness_policy) == (
         previous.value, previous.coefficient, previous.scale, previous.unit,
@@ -207,7 +206,7 @@ def test_invalid_value_only_makes_the_affected_entity_unavailable(fact_index, mi
     consumer.update(_pv_payload())
     descriptors = consumer.coordinator.data.descriptors
     identities = consumer.identities()
-    payload = _pv_payload(power="0", energy="0")
+    payload = _pv_payload(power="0", energy_joules=("0", 0))
     candidate = payload["data"]["semantic_pv_current"]["snapshot"]["facts"][fact_index]["candidates"][0]
     if missing == "absent":
         del candidate["value"]

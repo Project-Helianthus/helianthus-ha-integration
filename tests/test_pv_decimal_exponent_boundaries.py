@@ -144,8 +144,8 @@ def _public_response():
             "target_id": "target:gateway-semantic-pv", "target_version": "1.0.0",
             "kernel_version": "helianthus.semantic.kernel/v1",
             "pack_versions": [{"id": "helianthus.pack.pv", "version": "1.0.0"}], "mapping_revision": "1"},
-        "requested": [{"item_id": "inverter.ac.frequency", "kind": "fact"}],
-        "dispositions": [{"kind": "fact", "item_id": "inverter.ac.frequency", "outcome": "exact",
+        "requested": [{"item_id": "projection.gateway.pv.inverter.ac.frequency", "kind": "fact"}],
+        "dispositions": [{"kind": "fact", "item_id": "projection.gateway.pv.inverter.ac.frequency", "outcome": "exact",
                           "source_keys": [deepcopy(key)], "loss": []}],
     }
     return {"data": {"semantic_pv_current": {

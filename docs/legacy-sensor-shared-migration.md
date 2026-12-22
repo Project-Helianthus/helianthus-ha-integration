@@ -2,6 +2,10 @@
 
 This is the proposed migration contract for [issue #382](https://github.com/Project-Helianthus/helianthus-ha-integration/issues/382), a partial slice of Project #2. It specifies a later implementation decision after M33; it changes no sensor, descriptor store, API, or runtime owner. It does not replace the [shared snapshot consumer contract](https://github.com/Project-Helianthus/helianthus-ha-integration/blob/main/docs/semantic-snapshot-consumer.md) (M30). Nothing here promises stability before Helianthus 1.0.
 
+The integration now gives PV and storage entities the identity of the
+[semantic graph consumer](semantic-graph-consumer.md#entity-identity). The legacy
+unique IDs and pack-dimension keys below describe the state before that change.
+
 **Proven** below means inspected source behavior only. **Hypothesis** means a proposed migration rule or synthetic expected result. **Unknown** means missing equivalence or runtime evidence. These evidence labels are separate from source qualification, acquisition, freshness, promotion and measurement admission. There is no new principal, credential or permission gate; authentication and authorization remain 0.11 work. Existing trust and admission checks remain mandatory.
 
 ## Source boundary and present behavior

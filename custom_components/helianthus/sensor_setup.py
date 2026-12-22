@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import EntityCategory, PERCENTAGE, UnitOfTemperature
 
-from .asset_device import AssetDevice, bound_asset_device
+from .asset_device import evse_device, pv_device, storage_device
 from .device_ids import (
     build_bus_device_key,
     bus_identifier,
@@ -97,15 +97,14 @@ async def async_setup_entry(
         regulator_device_id, data.listeners.zone_parent_device_ids or {}))
     sensors.extend(_build_energy_sensors(
         data.coordinators.energy_coordinator, entry_id, via_device, manufacturer))
-    for coordinator, entity_class in (
-        (data.services.pv_m2m_coordinator, HelianthusPVM2MSensor),
-        (data.services.storage_m2m_coordinator, HelianthusStorageM2MSensor),
-        (data.services.evse_m2m_coordinator, HelianthusEVSEM2MSensor),
+    for coordinator, entity_class, device_for in (
+        (data.services.pv_m2m_coordinator, HelianthusPVM2MSensor, pv_device),
+        (data.services.storage_m2m_coordinator, HelianthusStorageM2MSensor, storage_device),
+        (data.services.evse_m2m_coordinator, HelianthusEVSEM2MSensor, evse_device),
     ):
         if coordinator is not None:
             sensors.extend(_build_descriptor_sensors(
-                coordinator, entity_class, entry_id,
-                bound_asset_device(data.services, entry_id, coordinator.asset_ref),
+                coordinator, entity_class, entry_id, device_for,
                 async_add_entities, data.listeners.unsub_listeners))
     sensors.extend(_build_adapter_info_sensors(
         data.coordinators.adapter_info_coordinator, entry_id, adapter_device_id))
@@ -680,13 +679,13 @@ def _build_energy_sensors(
 
 
 def _build_descriptor_sensors(
-    coordinator, entity_class, entry_id: str, device: AssetDevice,
+    coordinator, entity_class, entry_id: str, device_for,
     async_add_entities, unsub_listeners: list,
 ) -> list[SensorEntity]:
     """Return one entity per known descriptor and add later descriptors on update.
 
-    Every entity, including those the listener adds later, reports ``device``:
-    the one device of the coordinator's asset. The listener adds only
+    Every entity, including those the listener adds later, reports the device
+    that ``device_for`` derives from its own descriptor. The listener adds only
     descriptor keys not seen before, in one call per update, and its
     unsubscribe callback is appended to ``unsub_listeners``.
     """
@@ -700,7 +699,7 @@ def _build_descriptor_sensors(
                 entry_id=entry_id,
                 asset_ref=coordinator.asset_ref,
                 descriptor=descriptor,
-                device=device,
+                device=device_for(entry_id, coordinator.asset_ref, descriptor),
             )
             for descriptor in new_descriptors
         ]

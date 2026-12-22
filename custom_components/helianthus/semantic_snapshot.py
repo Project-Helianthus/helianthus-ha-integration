@@ -16,12 +16,16 @@ from typing import Any, Mapping, Sequence
 from .graphql import GraphQLClient
 
 
+# The gateway contract reads at most this many assets in one request.
+MAX_ASSET_IDS = 32
+
+
 class SemanticSnapshotError(ValueError):
     """A bounded, payload-free semantic read diagnostic."""
 
 
 # Each descriptor is (GraphQL field, public record/scalar type, nullable).
-_RECORDS = {
+RECORDS = {
     "View": (
         ("assets", "[]Asset", False),
     ),
@@ -127,6 +131,7 @@ _RECORDS = {
         ("symbol", "*Symbol", True),
         ("symbols", "[]Symbol", True),
         ("time", "*TimePoint", True),
+        ("records", "[][]TypedField", True),
     ),
     "Quantity": (
         ("number", "Decimal", False),
@@ -320,7 +325,7 @@ _RECORDS = {
     ),
 }
 
-_RECORDS.update({
+RECORDS.update({
     "ProjectionReport": (
         ("contract", "ContractVersion", False),
         ("manifest", "ProjectionManifest", False),
@@ -360,7 +365,7 @@ _ENUMS = {
     "OriginKind": ('native_observation', 'derived', 'operator', 'automation', 'projection'),
     "BindingState": ('current', 'fenced', 'retired'),
     "LinkState": ('candidate', 'qualified', 'rejected', 'conflict', 'withdrawn'),
-    "ValueKind": ('quantity', 'boolean', 'text', 'symbol', 'symbols', 'time'),
+    "ValueKind": ('quantity', 'boolean', 'text', 'symbol', 'symbols', 'time', 'records'),
     "AssertionKind": ('observed', 'inferred'),
     "Qualification": ('candidate', 'qualified', 'unsupported', 'unknown', 'rejected'),
     "Promotion": ('unpromoted', 'promoted'),
@@ -376,11 +381,24 @@ _ENUMS = {
 }
 
 
+_PATTERNS = {
+    "Digest": (r"sha256:[0-9a-f]{64}", "invalid digest"),
+    "SemanticVersion": (r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", "invalid semantic version"),
+}
+
+
+# A record value holds typed values itself, so a finite GraphQL selection cannot
+# ask for it. The typed read reports its kind and leaves this arm absent.
+_UNSELECTED = ("Value", "records")
+
+
 def _selection(record: str) -> str:
     fields = []
-    for field, kind, _ in _RECORDS[record]:
+    for field, kind, _ in RECORDS[record]:
+        if (record, field) == _UNSELECTED:
+            continue
         kind = kind.removeprefix("[]").removeprefix("*")
-        fields.append(field + (" " + _selection(kind) if kind in _RECORDS else ""))
+        fields.append(field + (" " + _selection(kind) if kind in RECORDS else ""))
     return "{ " + " ".join(fields) + " }"
 
 
@@ -395,46 +413,61 @@ def _fail(code: str) -> None:
     raise SemanticSnapshotError("semantic snapshot: " + code)
 
 
-def _decode(kind: str, raw: Any) -> Any:
+def decode_record(kind: str, raw: Any) -> Any:
+    """Decode one typed value, array or record of the kernel contract."""
     kind = kind.removeprefix("*")
     if kind.startswith("[]"):
         if not isinstance(raw, list):
             _fail("invalid array")
-        return tuple(_decode(kind[2:], item) for item in raw)
-    if kind in _RECORDS:
-        if not isinstance(raw, dict):
-            _fail("invalid record")
-        out = {}
-        for field, child, nullable in _RECORDS[kind]:
-            if field not in raw:
-                _fail("unselected member")
-            value = raw[field]
-            if value is None:
-                if not nullable:
-                    _fail("missing member")
-                out[field] = None
-            else:
-                out[field] = _decode(child, value)
-        if kind == "Decimal":
-            coefficient, exponent = out["coefficient"], out["exponent10"]
-            if (not re.fullmatch(r"0|-?[1-9](?:[0-9]*[1-9])?", coefficient)
-                    or not -18 <= exponent <= 18
-                    or (coefficient == "0" and exponent != 0)):
-                _fail("invalid decimal")
-            return Decimal((int(coefficient.startswith("-")),
-                            tuple(int(d) for d in coefficient.lstrip("-")), exponent))
-        if kind == "FactKey":
-            dimensions = [d["id"] for d in out["dimensions"]]
-            if len(set(dimensions)) != len(dimensions):
-                _fail("duplicate dimension")
-        if kind == "Value":
-            arm = out["kind"]
-            arms = ("quantity", "boolean", "text", "symbol", "symbols", "time")
-            if arm not in arms or [k for k in arms if out[k] is not None] != [arm]:
-                _fail("invalid value arms")
-            if arm == "symbols" and not 1 <= len(out[arm]) <= 64:
-                _fail("invalid symbols")
-        return MappingProxyType(out)
+        return tuple(decode_record(kind[2:], item) for item in raw)
+    if kind not in RECORDS:
+        _validate_scalar(kind, raw)
+        return raw
+    out = _decode_members(kind, raw)
+    if kind == "Decimal":
+        return _decimal(out["coefficient"], out["exponent10"])
+    if kind == "FactKey":
+        dimensions = [d["id"] for d in out["dimensions"]]
+        if len(set(dimensions)) != len(dimensions):
+            _fail("duplicate dimension")
+    if kind == "Value":
+        _validate_value(out)
+    return MappingProxyType(out)
+
+
+def _decode_members(kind: str, raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        _fail("invalid record")
+    out = {}
+    for field, child, nullable in RECORDS[kind]:
+        if field not in raw and (kind, field) != _UNSELECTED:
+            _fail("unselected member")
+        value = raw.get(field)
+        if value is None and not nullable:
+            _fail("missing member")
+        out[field] = None if value is None else decode_record(child, value)
+    return out
+
+
+def _decimal(coefficient: str, exponent: int) -> Decimal:
+    if (not re.fullmatch(r"0|-?[1-9](?:[0-9]*[1-9])?", coefficient)
+            or not -18 <= exponent <= 18
+            or (coefficient == "0" and exponent != 0)):
+        _fail("invalid decimal")
+    return Decimal((int(coefficient.startswith("-")),
+                    tuple(int(d) for d in coefficient.lstrip("-")), exponent))
+
+
+def _validate_value(value: Mapping[str, Any]) -> None:
+    arm = value["kind"]
+    present = [k for k in _ENUMS["ValueKind"] if value[k] is not None]
+    if present != [arm] and (arm, present) != ("records", []):
+        _fail("invalid value arms")
+    if arm == "symbols" and not 1 <= len(value[arm]) <= 64:
+        _fail("invalid symbols")
+
+
+def _validate_scalar(kind: str, raw: Any) -> None:
     if kind == "bool":
         if type(raw) is not bool:
             _fail("invalid boolean")
@@ -442,28 +475,32 @@ def _decode(kind: str, raw: Any) -> Any:
         low, high = (-(2**31), 2**31 - 1) if kind == "int32" else (0, 65535)
         if type(raw) is not int or not low <= raw <= high:
             _fail("invalid integer")
+    elif not isinstance(raw, str):
+        _fail("invalid string")
     else:
-        if not isinstance(raw, str):
-            _fail("invalid string")
-        if kind in ("Uint64", "Int64"):
-            pattern = r"0|[1-9][0-9]*" if kind == "Uint64" else r"0|-?[1-9][0-9]*"
-            if len(raw) > 20 or not re.fullmatch(pattern, raw):
-                _fail("invalid integer string")
-            low, high = (0, 2**64 - 1) if kind == "Uint64" else (-(2**63), 2**63 - 1)
-            if not low <= int(raw) <= high:
-                _fail("integer out of range")
-        elif kind == "Digest" and not re.fullmatch(r"sha256:[0-9a-f]{64}", raw):
-            _fail("invalid digest")
-        elif kind == "SemanticVersion" and not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", raw):
-            _fail("invalid semantic version")
-        elif kind in _ENUMS and raw not in _ENUMS[kind]:
+        _validate_text(kind, raw)
+
+
+def _validate_text(kind: str, raw: str) -> None:
+    if kind in ("Uint64", "Int64"):
+        pattern = r"0|[1-9][0-9]*" if kind == "Uint64" else r"0|-?[1-9][0-9]*"
+        if len(raw) > 20 or not re.fullmatch(pattern, raw):
+            _fail("invalid integer string")
+        low, high = (0, 2**64 - 1) if kind == "Uint64" else (-(2**63), 2**63 - 1)
+        if not low <= int(raw) <= high:
+            _fail("integer out of range")
+    elif kind in _PATTERNS:
+        pattern, message = _PATTERNS[kind]
+        if not re.fullmatch(pattern, raw):
+            _fail(message)
+    elif kind in _ENUMS:
+        if raw not in _ENUMS[kind]:
             _fail("invalid enum")
-        elif kind != "string" and not raw:
-            _fail("empty identifier")
-    return raw
+    elif kind != "string" and not raw:
+        _fail("empty identifier")
 
 
-def _key(key: Mapping[str, Any]) -> tuple:
+def fact_key(key: Mapping[str, Any]) -> tuple:
     # Structural equality retains every typed dimension, including false/zero.
     return (key["pack_id"], key["pack_version"], key["fact_id"],
             tuple((d["id"], d["value"]) for d in key["dimensions"]))
@@ -530,21 +567,19 @@ def _validate_asset(asset: Mapping[str, Any]) -> None:
     if (snapshot["contract"] != "helianthus.semantic.kernel/v1"
             or evaluation["contract"] != "helianthus.semantic.evaluation/v1"
             or projection["contract"] != "helianthus.semantic.projection/v1"
-            or manifest["target_id"] != "target:semantic-snapshot-read"
-            or manifest["target_version"] != "1"
             or manifest["kernel_version"] != snapshot["contract"]
             or manifest["mapping_revision"] != "1"):
         _fail("unsupported contract")
     candidates = {}
     keys = []
     for fact in snapshot["facts"]:
-        key = _key(fact["key"])
+        key = fact_key(fact["key"])
         if fact["asset_id"] != asset["asset_id"] or key in keys:
             _fail("fact identity mismatch")
         keys.append(key)
         for candidate in fact["candidates"]:
             cid = candidate["candidate_id"]
-            if cid in candidates or _key(candidate["key"]) != key:
+            if cid in candidates or fact_key(candidate["key"]) != key:
                 _fail("candidate identity mismatch")
             binding_id, epoch, generation = (candidate[k] for k in (
                 "binding_id", "source_epoch_id", "driver_generation"))
@@ -595,7 +630,7 @@ def _validate_asset(asset: Mapping[str, Any]) -> None:
         cid = selection["selected_candidate"]
         if (selection["contract"] != "helianthus.semantic.selection/v1"
                 or cid not in candidates or selection["candidate_revision"] != candidates[cid]["revision"]
-                or _key(selection["key"]) != _key(candidates[cid]["key"])
+                or fact_key(selection["key"]) != fact_key(candidates[cid]["key"])
                 or selection["context"] != evaluation["context"]
                 or selection["evaluation_digest"] != evaluation["evaluation_digest"]
                 or selection["presentation_only"] is not True):
@@ -619,11 +654,11 @@ def _validate_asset(asset: Mapping[str, Any]) -> None:
     for disposition in projection["dispositions"]:
         if len(disposition["source_keys"]) > 32:
             _fail("invalid disposition")
-        if any(_key(k) not in keys for k in disposition["source_keys"]):
+        if any(fact_key(k) not in keys for k in disposition["source_keys"]):
             _fail("unresolved source key")
         if disposition["kind"] == "fact":
             expected = [k for k in keys if k[2] == disposition["item_id"]]
-            actual = [_key(k) for k in disposition["source_keys"]]
+            actual = [fact_key(k) for k in disposition["source_keys"]]
             if len(actual) != len(expected) or any(k not in actual for k in expected):
                 _fail("incomplete source keys")
         outcome = disposition["outcome"]
@@ -646,7 +681,7 @@ def normalize_semantic_snapshot(data: Any, asset_ids: Sequence[str]) -> Mapping[
         raise SemanticSnapshotError("semantic snapshot: invalid JSON view") from None
     if size > 4 * 1024 * 1024:
         _fail("view size exceeded")
-    view = _decode("View", data["semantic_snapshot"])
+    view = decode_record("View", data["semantic_snapshot"])
     assets = view["assets"]
     returned = [a["asset_id"] for a in assets]
     if len(returned) != len(ids) or set(returned) != set(ids):
@@ -666,7 +701,7 @@ def _asset_ids(asset_ids: Sequence[str]) -> tuple[str, ...]:
     if isinstance(asset_ids, (str, bytes)) or not isinstance(asset_ids, (list, tuple)):
         _fail("invalid asset selection")
     ids = tuple(asset_ids)
-    if not 1 <= len(ids) <= 32:
+    if not 1 <= len(ids) <= MAX_ASSET_IDS:
         _fail("invalid asset count")
     for aid in ids:
         if not isinstance(aid, str):

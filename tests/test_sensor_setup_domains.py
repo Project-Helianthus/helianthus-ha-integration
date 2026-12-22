@@ -18,6 +18,7 @@ is pinned literally.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import logging
 
 import pytest
@@ -74,7 +75,7 @@ M2M_FAMILIES = {
         evse_m2m.EVSEM2MCoordinatorData,
         "HelianthusEVSEM2MSensor",
         "evse.limit.allocated_current",
-        "evse.limit.offered_current",
+        "evse.limit.configured_current",
     ),
 }
 
@@ -103,9 +104,17 @@ class _M2MCoordinator(_Coordinator):
         return f"unsub-{self.family}"
 
 
+def _subject(family: str, resource_id: str = "resource:inverter") -> dict[str, str]:
+    """The resource fields that only a PV descriptor carries."""
+    if family != "pv":
+        return {}
+    return {"resource_id": resource_id, "equipment_id": "resource:inverter"}
+
+
 def _descriptor(family: str, fact_id: str):
     descriptor_type = M2M_FAMILIES[family][0]
     return descriptor_type(
+        **_subject(family),
         fact_id=fact_id,
         dimension=("scope", "total"),
         unique_id=f"{ENTRY_ID}-{family}-{fact_id.replace('.', '-')}",
@@ -411,9 +420,11 @@ def test_m2m_discovery_keys_on_fact_and_full_dimension(
     coordinator = payload[f"{family}_m2m_coordinator"]
     known = coordinator.data.descriptors[0]
     renamed = descriptor_type(
-        fact_id=known.fact_id, dimension=known.dimension, unique_id=f"{known.unique_id}-renamed"
+        **_subject(family),
+        fact_id=known.fact_id, dimension=known.dimension, unique_id=f"{known.unique_id}-renamed",
     )
     varied = descriptor_type(
+        **_subject(family),
         fact_id=M2M_FAMILIES[family][fact_offset],
         dimension=dimension,
         unique_id=f"{ENTRY_ID}-{family}-varied-{varied_field.replace(' ', '-')}",
@@ -431,6 +442,18 @@ def test_m2m_discovery_keys_on_fact_and_full_dimension(
     coordinator.callback()
     assert len(calls) == 2
     assert _identities(calls[1]) == [(class_name, varied.unique_id)]
+
+
+def test_pv_discovery_keys_on_the_resource() -> None:
+    """The same element on another resource is another entity."""
+    payload = _runtime_payload([])
+    calls = _run_setup(payload)
+    coordinator = payload["pv_m2m_coordinator"]
+    known, = coordinator.data.descriptors
+    other = replace(known, resource_id="resource:other", unique_id="entry-1-pv-other-resource")
+    coordinator.data = replace(coordinator.data, descriptors=(known, other))
+    coordinator.callback()
+    assert _identities(calls[1]) == [("HelianthusPVM2MSensor", other.unique_id)]
 
 
 def test_b503_wiring_receives_entry_client_and_preferred_device(monkeypatch) -> None:  # noqa: ANN001

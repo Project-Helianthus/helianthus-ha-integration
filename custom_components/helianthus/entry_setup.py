@@ -420,7 +420,7 @@ async def async_attach_semantic_snapshot(
     """Attach the semantic snapshot coordinator and own its close, then run the deferred sensor setup."""
     runtime: HelianthusRuntime = entry.runtime_data
     coordinator = await async_setup_semantic_snapshot(
-        hass, entry, client, scan_interval, capabilities
+        hass, client, scan_interval, capabilities
     )
     if coordinator is not None:
         resources.own("semantic snapshot coordinator", coordinator.async_close)

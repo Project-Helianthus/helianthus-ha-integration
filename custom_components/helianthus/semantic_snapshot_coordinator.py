@@ -3,37 +3,31 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 import logging
+from typing import Any
 
 from .const import DEFAULT_SCAN_INTERVAL
 from .coordinator_availability import recorded_paths_absent
-from .semantic_snapshot import fetch_semantic_snapshot
+from .graph_read import (
+    CatalogMetadata, GraphReadError, LensResult, ResourcePage, fetch_catalog, fetch_resources, fetch_rooted_lens,
+)
+from .semantic_snapshot import MAX_ASSET_IDS, fetch_semantic_snapshot
 
-CONF_SEMANTIC_ASSET_IDS = "semantic_asset_ids"
+COMPOSITION_LENS = "lens.equipment_composition"
+_ROOTS = ("semantic_resources", "semantic_lens", "semantic_element_catalog", "semantic_snapshot")
 _LOGGER = logging.getLogger(__name__)
 
 
-def semantic_asset_ids(entry: object) -> tuple[str, ...]:
-    """Validate consumer-known opaque IDs without interpreting their contents."""
-    raw = entry.options.get(
-        CONF_SEMANTIC_ASSET_IDS, entry.data.get(CONF_SEMANTIC_ASSET_IDS, [])
-    )
-    error = "semantic snapshot: invalid configured asset selection"
-    if not isinstance(raw, list) or len(raw) > 32:
-        raise ValueError(error)
-    for item in raw:
-        if not isinstance(item, str):
-            raise ValueError(error)
-        try:
-            size = len(item.encode("utf-8"))
-        except UnicodeError:
-            raise ValueError(error) from None
-        if not 1 <= size <= 256:
-            raise ValueError(error)
-    if len(set(raw)) != len(raw):
-        raise ValueError(error)
-    return tuple(raw)
+@dataclass(frozen=True)
+class SemanticRead:
+    """One whole read: the served cut, its catalog and the detail of its assets."""
+
+    listing: ResourcePage
+    composition: LensResult
+    catalog: CatalogMetadata
+    assets: tuple[Mapping[str, Any], ...]
 
 
 class SemanticSnapshotCoordinator:
@@ -43,17 +37,15 @@ class SemanticSnapshotCoordinator:
         self,
         hass: object,
         client: object,
-        asset_ids: tuple[str, ...],
         scan_interval: int = DEFAULT_SCAN_INTERVAL,
         capabilities: object = None,
     ) -> None:
         self.hass = hass
         self.client = client
-        self.asset_ids = asset_ids
         self.update_interval = max(1, int(scan_interval))
         self._capabilities = capabilities
         self._absence_warned = False
-        self.data = None
+        self.data: SemanticRead | None = None
         self.last_update_success = False
         self.last_exception = None
         self.supported: bool | None = None
@@ -83,7 +75,7 @@ class SemanticSnapshotCoordinator:
     async def _refresh(self) -> None:
         if self._closed:
             return
-        if recorded_paths_absent(self, "semantic snapshot", ("semantic_snapshot",)):
+        if recorded_paths_absent(self, "semantic snapshot", _ROOTS):
             self.supported = False
             self.last_update_success = False
             self.last_exception = None
@@ -95,7 +87,7 @@ class SemanticSnapshotCoordinator:
     async def _read_snapshot(self) -> bool:
         """Apply one read. Return false when the consumer closed during the read."""
         try:
-            value = await fetch_semantic_snapshot(self.client, self.asset_ids)
+            value = await self._read_cut()
         except Exception as exc:
             if self._closed:
                 return False
@@ -110,6 +102,22 @@ class SemanticSnapshotCoordinator:
         self.last_update_success = True
         self.last_exception = None
         return True
+
+    async def _read_cut(self) -> SemanticRead:
+        """Read the listing, then every other document for the assets of its cut."""
+        listing = await fetch_resources(self.client)
+        catalog = None if self.data is None else self.data.catalog
+        if catalog is None or catalog.digest != listing.catalog:
+            catalog = await fetch_catalog(self.client)
+        composition = await fetch_rooted_lens(self.client, catalog, COMPOSITION_LENS, listing.cut_id)
+        if {catalog.digest, composition.catalog} != {listing.catalog} or composition.cut.cut_id != listing.cut_id:
+            raise GraphReadError("semantic read: documents come from different cuts")
+        members = [asset_id for asset_id, _ in listing.members]
+        assets: list[Mapping[str, Any]] = []
+        for start in range(0, len(members), MAX_ASSET_IDS):
+            view = await fetch_semantic_snapshot(self.client, members[start:start + MAX_ASSET_IDS])
+            assets.extend(view["assets"])
+        return SemanticRead(listing, composition, catalog, tuple(assets))
 
     def _report_refresh(self) -> None:
         state = (self.supported, self.last_update_success)
@@ -173,24 +181,11 @@ class SemanticSnapshotCoordinator:
 
 async def async_setup_semantic_snapshot(
     hass: object,
-    entry: object,
     client: object,
     scan_interval: int = DEFAULT_SCAN_INTERVAL,
     capabilities: object = None,
 ):
-    """Create no consumer or task when the optional selection is absent/invalid."""
-    try:
-        ids = semantic_asset_ids(entry)
-    except ValueError:
-        _LOGGER.warning(
-            "Semantic snapshot: invalid configured asset selection for entry %s",
-            entry.entry_id,
-        )
-        return None
-    if not ids:
-        return None
-    coordinator = SemanticSnapshotCoordinator(
-        hass, client, ids, scan_interval, capabilities
-    )
+    """Start the entry's one discovery consumer."""
+    coordinator = SemanticSnapshotCoordinator(hass, client, scan_interval, capabilities)
     await coordinator.async_start()
     return coordinator

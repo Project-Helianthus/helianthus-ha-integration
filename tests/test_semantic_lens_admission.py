@@ -1,0 +1,68 @@
+"""Only a fresh, available and unopposed reading of the served cut is shown."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from decimal import Decimal
+
+import pytest
+
+from test_semantic_snapshot_sensors import _as_asset, readable, refresh, setup, shared
+
+METER = ("infrastructure", "1.0.0", "infrastructure.energy.import", "infrastructure.dimension.meter", "unit.joule")
+
+
+def record(asset_id="asset:meter", number="45", resource=None):
+    return _as_asset(readable(*METER, number=number, exponent=6), asset_id, resource=resource)
+
+
+def _conflict(row):
+    fact = row["snapshot"]["facts"][0]
+    fact["conflicts"] = [{"conflict_id": "conflict:synthetic", "kind": "value", "state": "open",
+                          "candidates": [fact["candidates"][0]["candidate_id"]], "evidence": []}]
+
+
+def _evaluated(**changes):
+    return lambda row: row["evaluation"]["facts"][0].update(changes)
+
+
+@pytest.mark.parametrize("withhold", [
+    _evaluated(freshness="stale"), _evaluated(freshness="expired"), _evaluated(freshness="unknown"),
+    _evaluated(effective_availability="unavailable"), _evaluated(effective_availability="withdrawn"),
+    _conflict,
+], ids=["stale", "expired", "freshness-unknown", "unavailable", "withdrawn", "conflict"])
+def test_a_withheld_reading_is_unavailable_and_recovers_on_the_same_entity(withhold):
+    first, other = record(), record("asset:meter-2")
+    client, coordinator, _, entities = setup([first, other])
+    sensor, sibling = shared(entities)
+    assert sensor.native_value == Decimal("12.5")
+    changed = deepcopy(first)
+    withhold(changed)
+    client.payload = {"semantic_snapshot": {"assets": [changed, other]}}
+    refresh(coordinator)
+    assert coordinator.last_update_success, coordinator.last_exception
+    assert not sensor.available and sensor.native_value is None
+    assert sibling.available
+    client.payload = {"semantic_snapshot": {"assets": [first, other]}}
+    refresh(coordinator)
+    assert shared(entities) == [sensor, sibling] and sensor.native_value == Decimal("12.5")
+
+
+def test_the_projection_target_of_the_reply_does_not_decide_admission():
+    """The kernel evaluation admits a reading; a projection target cannot withhold it."""
+    row = record()
+    row["projection"]["manifest"].update(target_id="target:other", target_version="9")
+    sensor, = shared(setup([row])[3])
+    assert sensor.available and sensor.native_value == Decimal("12.5")
+
+
+def test_only_the_home_asset_of_a_resource_supplies_its_value():
+    home, observer = record(), record("asset:observer", number="9", resource="resource:meter")
+    client, coordinator, _, entities = setup([home, observer])
+    sensor, = shared(entities)
+    assert sensor.native_value == Decimal("12.5")
+    changed = deepcopy(home)
+    _evaluated(freshness="stale")(changed)
+    client.payload = {"semantic_snapshot": {"assets": [changed, observer]}}
+    refresh(coordinator)
+    assert not sensor.available and sensor.native_value is None

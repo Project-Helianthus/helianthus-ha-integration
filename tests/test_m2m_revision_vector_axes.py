@@ -89,7 +89,7 @@ def _response(consumer):
                 "evaluation_digest": digest, "context": {}, "key": deepcopy(key),
                 "policy_id": "policy:gateway-pv-single-qualified", "policy_version": "1.0.0",
                 "selected_candidate": candidate_id, "candidate_revision": "1", "presentation_only": True})
-        item_id = "inverter.ac.frequency" if consumer == "pv" else fact_id
+        item_id = "projection.gateway.pv.inverter.ac.frequency" if consumer == "pv" else fact_id
         requested.append({"kind": "fact", "item_id": item_id})
         dispositions.append({"kind": "fact", "item_id": item_id, "outcome": "exact",
                              "source_keys": [deepcopy(key)], "loss": []})

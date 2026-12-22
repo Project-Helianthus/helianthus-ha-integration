@@ -309,6 +309,7 @@ def _families_created_for(entry_id):
     import inspect
 
     from custom_components.helianthus import device_ids
+    from custom_components.helianthus.resource_identity import resource_device_identifier
 
     found = {}
     for name, func in inspect.getmembers(device_ids, inspect.isfunction):
@@ -319,21 +320,16 @@ def _families_created_for(entry_id):
             continue
         args = [entry_id] + ["g15-i01" if "radio" in name else "0" for _ in params[1:]]
         found[name] = func(*args)
-    found["semantic_asset"] = _creating_function(
-        "semantic_snapshot_sensors.py", "semantic_device_identifier")(entry_id, "asset-1")
-    for family, module_file, name in (
-        ("pv_asset", "pv_m2m.py", "build_pv_device_identifier"),
-        ("storage_asset", "storage_m2m.py", "build_storage_device_identifier"),
-        ("evse_asset", "evse_m2m.py", "build_evse_device_identifier"),
-    ):
-        found[family] = _creating_function(module_file, name)(entry_id, "asset-1")
+    found["resource"] = resource_device_identifier(entry_id, "resource:1")
+    found["evse_asset"] = _creating_function(
+        "evse_m2m.py", "build_evse_device_identifier")(entry_id, "asset-1")
     found["eebus_admin"] = (DOMAIN, f"{entry_id}-eebus-admin")
     return found
 
 
 def test_every_identifier_family_of_an_active_entry_survives_setup(harness):
     families = _families_created_for("entry-a")
-    assert len(families) >= 17
+    assert len(families) >= 15
     kept = {name: harness.devices.add("entry-a", ident) for name, ident in families.items()}
     unknown = harness.devices.add("entry-a", (DOMAIN, "entry-a-future-family-x"))
     linked = harness.devices.add("entry-a", (DOMAIN, "unrecognised-token"))
