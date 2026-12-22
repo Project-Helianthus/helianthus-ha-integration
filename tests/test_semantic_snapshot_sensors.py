@@ -1145,6 +1145,49 @@ def test_a_parent_that_leaves_a_complete_cut_is_removed_from_the_registry(monkey
     assert shared(entities)[0]._attr_unique_id == sensor._attr_unique_id
 
 
+@pytest.mark.parametrize("kind", ["resource.electrical_circuit", "resource.evse"])
+def test_a_child_that_leaves_the_lens_with_its_relation_loses_its_parent(monkeypatch, kind):
+    """Fields varied: the completeness of the cut, and a restart before any later update."""
+    registry = _ha_devices(monkeypatch)
+    child = "resource:circuit"
+    record = _as_asset(readable(*GRID_FREQUENCY, number="50", exponent=0), "asset:child", resource=child)
+    contained = {"parents": {child: ("resource:bank", "resource.battery", "asset:child")}, "functions": (child,)}
+    client, coordinator, _, entities = setup([record], **contained)
+    sensor, = shared(entities)
+    bank = _device_id("resource:bank")
+    assert registry.parent_of(child) == bank and sensor.device_info["via_device"][1] == bank
+
+    client.graph = {"unplaced": (child,), "not_included": (("asset:parent", "source_unavailable"),)}
+    refresh(coordinator)
+    assert registry.parent_of(child) == bank and sensor.device_info["via_device"][1] == bank
+    client.graph = {"unplaced": (child,)}
+    refresh(coordinator)
+    assert registry.parent_of(child) is None and "via_device" not in sensor.device_info
+    registrations = registry.registrations
+    refresh(coordinator)
+    assert registry.registrations == registrations
+
+    # A restart: the registry of the earlier run still names the parent.
+    registry.rows[resource_device_identifier("entry-1", child)].via_device_id = bank
+    _, _, _, entities = setup([record], unplaced=(child,))
+    assert registry.parent_of(child) is None and "via_device" not in shared(entities)[0].device_info
+
+
+def test_a_component_of_a_device_that_leaves_the_lens_does_not_keep_its_parent(monkeypatch):
+    registry = _ha_devices(monkeypatch)
+    row = ("storage", "1.1.0", "storage.temperature.cell", "storage.dimension.cell", "unit.kelvin")
+    record = _as_asset(readable(*row, number="300", exponent=0), "asset:observer", resource="resource:cell")
+    client, coordinator, _, entities = setup(
+        [record], owners={"resource:cell": "resource:pack"},
+        parents={"resource:pack": ("resource:bank", "resource.battery", "asset:observer")})
+    sensor, = shared(entities)
+    assert registry.parent_of("resource:pack") == _device_id("resource:bank")
+    client.graph = {"unplaced": ("resource:cell", "resource:pack")}
+    refresh(coordinator)
+    assert sensor.device_info["identifiers"] == {resource_device_identifier("entry-1", "resource:pack")}
+    assert "via_device" not in sensor.device_info and registry.parent_of("resource:pack") is None
+
+
 def test_a_function_resource_takes_a_parent_that_arrives_or_changes_later(monkeypatch):
     registry = _ha_devices(monkeypatch)
     record = _as_asset(readable(*GRID_FREQUENCY, number="50", exponent=0), "asset:child", resource="resource:circuit")

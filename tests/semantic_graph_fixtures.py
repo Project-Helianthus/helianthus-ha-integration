@@ -138,15 +138,17 @@ class Graph:
 
     ``lens_facts`` changes the facts of the fact lens before they are served.
     ``owners`` places a resource as a component of the named equipment, and
-    ``functions`` places the named resources as functions.
+    ``functions`` places the named resources as functions. ``unplaced`` names
+    listed resources that the composition lens does not reach.
     """
 
     def __init__(self, records: list[dict], *, not_included=(), field_metadata=None, entries=(), parents=None,
-                 lenses=ALL_LENSES, lens_facts=lambda facts: facts, owners=None, functions=()):
+                 lenses=ALL_LENSES, lens_facts=lambda facts: facts, owners=None, functions=(), unplaced=()):
         self.records, self.not_included = records, not_included
         self.field_metadata, self.entries, self.parents = field_metadata, entries, parents or {}
         self.lenses, self.lens_facts = lenses, lens_facts
         self.owners, self.functions = owners or {}, functions
+        self.unplaced = unplaced
 
     @property
     def catalog(self) -> str:
@@ -196,6 +198,9 @@ class Graph:
         for child, (parent, kind, asset_id) in self.parents.items():
             place(parent, kind, asset_id, "equipment")
             relations.append(_contains(asset_id, parent, child))
+        for resource_id in self.unplaced:
+            resources.pop(resource_id, None)
+        relations = [edge for edge in relations if not {edge["from"], edge["to"]} & set(self.unplaced)]
         result = {"contract": "helianthus.semantic.lens-result/v1", "lens": LENS, "catalog": self.catalog,
                   "cut": self.cut, "entry": {"kind": "lens_roots", "lens": LENS},
                   "resources": list(resources.values())}

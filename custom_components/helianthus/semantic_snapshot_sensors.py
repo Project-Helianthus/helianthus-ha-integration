@@ -20,7 +20,7 @@ from .graph_read import (
     CatalogVocabulary, FactIdentity, GraphReadError, LensResult, ResourceEntry,
 )
 from .ha_class_map import element_presentation, presentation_for, visible_by_default
-from .resource_identity import element_key, resource_entity_unique_id
+from .resource_identity import element_key, resource_device_identifier, resource_entity_unique_id
 from .semantic_equipment_devices import bind_equipment_device, equipment_devices
 from .sensor_descriptors import element_label, element_translation
 from .unit_conversion import UnitConversion, to_display
@@ -580,6 +580,8 @@ class _Discovery:
             for fact in asset["snapshot"]["facts"]}
         placed = {item.resource.resource_id for item in read.composition.resources
                   if item.resource.state == "current"}
+        on_lens = {resource_device_identifier(self._entry_id, resource_id) for resource_id in placed}
+        complete = read.composition.cut.completeness == "complete"
         for unique_id, sensor in self._known.items():
             fact = facts.get((sensor._asset_id, sensor._element))
             if fact is not None:
@@ -590,6 +592,7 @@ class _Discovery:
                     sensor.describe(descriptor)
             resource_id = self._subjects[unique_id]
             device = self._devices.get(sensor._device.identifier, sensor._device)
+            decided = False
             if resource_id in placed:
                 identity = FactIdentity(
                     sensor._asset_id, resource_id, sensor._key["fact_id"], sensor._key["dimensions"])
@@ -601,8 +604,13 @@ class _Discovery:
                     pass  # A component without a resolved owner keeps its last device.
                 else:
                     device = equipment.get(bound.identifier, bound)
-                    if sensor.shown or unique_id in self._m2m_entities:
-                        self._register(device, read.composition)
+                    decided = True
+            if complete and device.identifier not in on_lens:
+                # A complete cut shows no parent for a device outside the lens.
+                device = replace(device, via_device=None)
+                decided = True
+            if decided and (sensor.shown or unique_id in self._m2m_entities):
+                self._register(device, read.composition)
             sensor.use_device(device, self._entry_id)
 
     def _sensor(self, read, resources, observer, fact) -> SemanticSnapshotSensor | None:
@@ -634,6 +642,9 @@ class _Discovery:
             unique_id=unique_id, component=component)
         self._known[unique_id] = sensor
         self._subjects[unique_id] = subject.resource_id
+        if not consumed or unique_id in self._m2m_entities:
+            # Adding an entity leaves an earlier run's parent in the registry.
+            self._register(device, read.composition)
         if not consumed:
             return sensor
         sensor.shown = False
