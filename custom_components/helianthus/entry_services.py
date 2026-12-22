@@ -31,7 +31,13 @@ class _EEBusAdminBoundary:
 
 
 async def async_setup_eebus_admin_boundary(
-    hass: object, *, entry_id: str, origin: str, instance_guid: str, session: object
+    hass: object,
+    *,
+    entry_id: str,
+    origin: str,
+    graphql_url: str,
+    instance_guid: str,
+    session: object,
 ) -> _EEBusAdminBoundary:
     """Create one isolated operator boundary and register fixed entry services."""
     from .eebus_admin import EEBusAdminV1Client
@@ -40,7 +46,7 @@ async def async_setup_eebus_admin_boundary(
 
     lifecycle = EEBusAdminV1Lifecycle(entry_id=entry_id)
     lifecycle.reconcile_binding(origin=origin, instance_guid=instance_guid)
-    client = EEBusAdminV1Client(session=session, base_url=origin)
+    client = EEBusAdminV1Client(session=session, graphql_url=graphql_url)
     register_eebus_admin_services(hass, entry_id=entry_id, client=client)
     return _EEBusAdminBoundary(client=client, lifecycle=lifecycle, session=session)
 
@@ -76,6 +82,7 @@ async def async_setup_optional_eebus_admin_service(
     *,
     entry_id: str,
     origin: str,
+    graphql_url: str,
     instance_guid: str,
     scan_interval: object,
     resources: EntryResources,
@@ -107,6 +114,7 @@ async def async_setup_optional_eebus_admin_service(
             hass,
             entry_id=entry_id,
             origin=origin,
+            graphql_url=graphql_url,
             instance_guid=instance_guid,
             session=admin_session,
         )

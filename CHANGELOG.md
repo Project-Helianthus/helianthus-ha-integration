@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Home Assistant reads eeBUS readiness, status, partners and the SPINE tree,
+  and runs every pairing action, through the eeBUS driver namespace on the
+  gateway GraphQL endpoint. The gateway administration routes are no longer
+  requested. A gateway that does not serve the namespace leaves the eeBUS
+  diagnostic sensor unavailable with `admin_boundary_unavailable`; the other
+  entities are not affected. Trusted partner rows that carry an absent
+  candidate expiry are accepted. Actions, forms, unique IDs and trusted
+  partners do not change.
+
 - Shared semantic sensors follow the served graph after discovery. A changed
   catalog declaration updates the bounds, unit, symbols and state class of the
   existing sensors. A component that moves to other equipment takes its entity

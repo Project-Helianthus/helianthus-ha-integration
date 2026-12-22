@@ -15,6 +15,7 @@ from .eebus_admin import (
     EEBusAdminV1Error,
     EEBusAdminV1ProtocolError,
     HAAdminMutationResultV1,
+    valid_action_id,
 )
 
 _ERROR_DISPOSITIONS = {
@@ -258,11 +259,7 @@ class EEBusActionTerminalBroker:
 
     @staticmethod
     def _validate_action_id(action_id: Any) -> None:
-        if (
-            not isinstance(action_id, str)
-            or len(action_id) != 64
-            or any(character not in "0123456789abcdef" for character in action_id)
-        ):
+        if not valid_action_id(action_id):
             raise EEBusAdminV1ProtocolError()
 
 

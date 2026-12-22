@@ -557,6 +557,7 @@ async def _async_run_setup_phases(
         hass,
         entry_id=entry.entry_id,
         origin=_admin_origin(connection.graphql_url),
+        graphql_url=connection.graphql_url,
         instance_guid=connection.instance_guid or entry.entry_id,
         scan_interval=scan_interval,
         resources=resources,

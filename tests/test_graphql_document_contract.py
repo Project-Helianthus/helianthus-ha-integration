@@ -632,10 +632,56 @@ def _is_m2m(document: Document) -> bool:
     return any(re.search(rf"\b{root}\s*\(", document.text) for root in M2M_ROOTS)
 
 
+# The driver namespace fields the eeBUS client uses, as the gateway's namespace
+# engine declares them. The gateway composes these fields for each request from
+# the drivers it hosts, so its recorded schema does not hold them. They are
+# declared here and not written into the recording.
+_DRIVER_NAMESPACE_FIELDS = {
+    "query": {
+        "tree_list": {
+            "type": "tree_page",
+            "args": {"node": "String", "page_size": "Int", "page_token": "String"},
+        }
+    },
+    "mutation": {
+        "eebusreg_call": {
+            "type": "tree_method_result",
+            "args": {"key": "member_key_input!", "input": "String"},
+        }
+    },
+}
+_DRIVER_NAMESPACE_TYPES = {
+    "member_key_input": {
+        "kind": "input_object",
+        "input_fields": {name: "String!" for name in ("namespace", "instance", "node", "local")},
+    },
+    "tree_page": {"kind": "object", "fields": {"entries": {"type": "[tree_entry!]!"}}},
+    "tree_entry": {"kind": "object", "fields": {"node": {"type": "tree_node"}}},
+    "tree_node": {"kind": "object", "fields": {"descriptor": {"type": "tree_descriptor!"}}},
+    "tree_descriptor": {
+        "kind": "object",
+        "fields": {
+            "ref": {"type": "String!"},
+            "driver": {"type": "String"},
+            "instance": {"type": "String"},
+        },
+    },
+    "tree_method_result": {
+        "kind": "object",
+        "fields": {"native": {"type": "String"}, "error": {"type": "String"}},
+    },
+}
+
+
 def _schema() -> dict:
     schema = json.loads(SCHEMA_FIXTURE.read_text(encoding="utf-8"))
     assert isinstance(schema.get("source"), str) and schema["source"]
     assert schema["types"]
+    for root, fields in _DRIVER_NAMESPACE_FIELDS.items():
+        assert not set(fields) & set(schema["types"][root]["fields"]), "recorded: drop the declaration"
+        schema["types"][root]["fields"].update(fields)
+    assert not set(_DRIVER_NAMESPACE_TYPES) & set(schema["types"])
+    schema["types"].update(_DRIVER_NAMESPACE_TYPES)
     return schema
 
 
