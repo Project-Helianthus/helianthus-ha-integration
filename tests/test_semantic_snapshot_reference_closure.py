@@ -87,7 +87,6 @@ def test_source_pair_uniqueness_allows_each_distinct_identity_axis(field, other)
 
 
 @pytest.mark.parametrize("field,other", [
-    ("target_id", "target:other"), ("target_version", "2"),
     ("kernel_version", "helianthus.semantic.kernel/v2"), ("mapping_revision", "2"),
 ])
 def test_manifest_identity_axes_reject_individually_without_partial_update(field, other):

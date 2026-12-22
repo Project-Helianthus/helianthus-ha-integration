@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from decimal import Decimal, localcontext
+import json
+from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
 
@@ -33,13 +36,14 @@ from custom_components.helianthus import storage_m2m
 
 
 ASSET = "asset:growatt-bms-a"
+PACK = "resource:storage-pack"
 DIGEST = "sha256:" + "a" * 64
 REVISIONS = {"semantic": "1", "identity": "1", "facts": "1", "services": "1", "capabilities": "1"}
 FACTS = (
-    ("storage.state.soc", "quantity", "unit.percent", "75", "%", "exact", None),
+    ("storage.state.soc", "quantity", "unit.ratio", "75", "%", "exact", None),
     ("storage.pack.voltage", "quantity", "unit.volt", "520", "V", "exact", None),
     ("storage.pack.current", "quantity", "unit.ampere", "-10", "A", "transformed", "provenance"),
-    ("storage.temperature.pack", "quantity", "unit.celsius", "240", "Cel", "exact", None),
+    ("storage.temperature.pack", "quantity", "unit.kelvin", "29715", "Cel", "exact", None),
     ("storage.capacity.charge", "quantity", "unit.ampere_hour", "1234", "Ah", "transformed", "policy"),
     ("storage.capacity.discharge", "quantity", "unit.ampere_hour", "567", "Ah", "transformed", "policy"),
     ("storage.status.operating", "symbol", "", "active", "1", "transformed", "symbol"),
@@ -58,14 +62,20 @@ CAN_NATIVE = {
 }
 
 
-def _key(fact_id: str, *, asset_ref: str = ASSET) -> dict:
-    return {"pack_id": "helianthus.pack.storage", "pack_version": "1.1.0", "fact_id": fact_id, "dimensions": [{"id": "storage.dimension.pack", "value": {"kind": "text", "text": asset_ref}}]}
+def _key(fact_id: str, *, pack: str = PACK) -> dict:
+    return {"pack_id": "helianthus.pack.storage", "pack_version": "1.1.0", "fact_id": fact_id, "dimensions": [{"id": "storage.dimension.pack", "value": {"kind": "text", "text": pack}}]}
 
 
-def _fact(index: int, definition: tuple[str, str, str, str, str, str, str | None], *, asset_ref: str = ASSET) -> dict:
+def _fact(index: int, definition: tuple[str, str, str, str, str, str, str | None], *, asset_ref: str = ASSET, pack: str = PACK) -> dict:
     fact_id, kind, unit, coefficient, _ha_unit, _outcome, _loss = definition
-    key = _key(fact_id, asset_ref=asset_ref)
-    value = {"kind": "symbol", "symbol": {"namespace": fact_id, "token": coefficient, "known": True}} if kind == "symbol" else {"kind": "quantity", "quantity": {"number": {"coefficient": coefficient, "exponent10": -1}, "unit": unit}}
+    key = _key(fact_id, pack=pack)
+    exponent = {"storage.state.soc": -3, "storage.temperature.pack": -2}.get(fact_id, -1)
+    if kind == "symbol":
+        value = {"kind": "symbol", "symbol": {"namespace": fact_id, "token": coefficient, "known": True}}
+    else:
+        value = {"kind": "quantity", "quantity": {
+            "number": {"coefficient": coefficient, "exponent10": exponent}, "unit": unit,
+        }}
     candidate_id = f"candidate:storage-{index}"
     candidate = {
         "candidate_id": candidate_id,
@@ -84,9 +94,9 @@ def _fact(index: int, definition: tuple[str, str, str, str, str, str, str | None
     return {"asset_id": asset_ref, "key": key, "candidates": [candidate], "conflicts": [], "revision": "1"}
 
 
-def _payload(*, asset_ref: str = ASSET, operating_withdrawn: bool = False, alternate_protocol: bool = False) -> dict:
+def _payload(*, asset_ref: str = ASSET, pack: str = PACK, operating_withdrawn: bool = False, alternate_protocol: bool = False) -> dict:
     definitions = FACTS[:-1] if operating_withdrawn else FACTS
-    facts = [_fact(index, definition, asset_ref=asset_ref) for index, definition in enumerate(definitions)]
+    facts = [_fact(index, definition, asset_ref=asset_ref, pack=pack) for index, definition in enumerate(definitions)]
     source_id = "source:can-storage-a" if alternate_protocol else "source:growatt-bms-a"
     native = CAN_NATIVE if alternate_protocol else NATIVE
     for row in facts:
@@ -98,39 +108,94 @@ def _payload(*, asset_ref: str = ASSET, operating_withdrawn: bool = False, alter
             dispositions.append({"kind": "fact", "item_id": fact_id, "outcome": "withheld", "reason": "unsupported_or_withheld", "source_keys": [], "loss": [{"kind": "symbol", "source_items": [native[fact_id]], "description": "soft_starting is withheld"}]})
             continue
         loss = [] if loss_kind is None else [{"kind": loss_kind, "source_items": [native[fact_id]], "description": "accepted projection loss"}]
-        dispositions.append({"kind": "fact", "item_id": fact_id, "outcome": outcome, "source_keys": [_key(fact_id, asset_ref=asset_ref)], "loss": loss})
+        dispositions.append({"kind": "fact", "item_id": fact_id, "outcome": outcome, "source_keys": [_key(fact_id, pack=pack)], "loss": loss})
     evaluation_facts = [{"candidate_id": row["candidates"][0]["candidate_id"], "candidate_revision": "1", "freshness": "fresh", "effective_availability": "available"} for row in facts]
     evidence = {"owner": "helianthus.pack.storage", "kind": "test", "digest": DIGEST, "contract": "helianthus.semantic.kernel/v1", "access": "authorized", "redaction": "metadata_only"}
     source = {"source_id": source_id, "source_epoch_id": "epoch:one", "protocol_id": "canbus" if alternate_protocol else "modbus_rtu", "profile_id": "example.storage.public.v1" if alternate_protocol else "growatt.bms.rs485.1xsxxp.v2_02.readonly.v1", "profile_version": "1", "registry_evidence": evidence, "started_at": {}, "state": "current", "revision": "1"}
     binding = {"binding_id": "binding:one", "asset_id": asset_ref, "source_id": source_id, "source_epoch_id": "epoch:one", "driver_generation": "1", "native_resource": evidence, "state": "current", "revision": "1"}
     identity = {"asset_id": asset_ref, "binding_id": "binding:one", "state": "qualified", "basis": [evidence], "revision": "1"}
-    snapshot = {"contract": "helianthus.semantic.kernel/v1", "snapshot_id": "snapshot:one", "asset_id": asset_ref, "revisions": REVISIONS, "evaluated_at": {}, "evaluate_monotonic": {}, "sources": [source], "bindings": [binding], "identity_links": [identity], "facts": facts, "services": [], "capabilities": [], "fences": [], "cursors": []}
+    slot_evidence = {**evidence, "kind": "synthetic.pack_label"}
+    resource = {"resource_id": pack, "kind": "resource.battery_pack", "anchor": {"class": "equipment", "basis": "operator_slot", "slot": "pack-1", "evidence": [slot_evidence]}, "state": "current", "origin": {"origin_id": "origin:pack", "kind": "operator", "evidence": [slot_evidence]}, "revision": "1"}
+    snapshot = {"contract": "helianthus.semantic.kernel/v1", "snapshot_id": "snapshot:one", "asset_id": asset_ref, "revisions": REVISIONS, "evaluated_at": {}, "evaluate_monotonic": {}, "sources": [source], "bindings": [binding], "identity_links": [identity], "facts": facts, "services": [], "capabilities": [], "fences": [], "cursors": [], "resources": [resource]}
     evaluation = {"contract": "helianthus.semantic.evaluation/v1", "snapshot_id": "snapshot:one", "revisions": REVISIONS, "context": {}, "facts": evaluation_facts, "evaluation_digest": DIGEST}
     projection = {"contract": "helianthus.semantic.projection/v1", "manifest": {"target_id": "target:gateway-semantic-storage", "target_version": "1.0.0", "kernel_version": "helianthus.semantic.kernel/v1", "pack_versions": [{"id": "helianthus.pack.storage", "version": "1.1.0"}], "mapping_revision": "1"}, "snapshot_id": "snapshot:one", "revisions": REVISIONS, "requested": requested, "dispositions": dispositions}
     return {"data": {"semantic_storage_current": {"snapshot": snapshot, "evaluation": evaluation, "selections": [], "projection": projection}}}
 
 
-def test_exact_gateway_fixture_maps_the_seven_public_storage_facts() -> None:
+def test_storage_m2m_fixture_maps_the_seven_public_storage_facts() -> None:
     snapshot = storage_m2m.parse_m2m_response(_payload(), expected_asset_ref=ASSET)
     assert [fact.fact_id for fact in snapshot.facts] == [definition[0] for definition in FACTS]
     assert {fact.unit for fact in snapshot.facts} == {"%", "V", "A", "Cel", "Ah", "1"}
+    assert snapshot.facts[0].value == Decimal("7.5")
     assert snapshot.facts[2].value == -1
+    assert snapshot.facts[3].value == Decimal("24")
     assert snapshot.facts[4].unit == "Ah"
+    assert snapshot.facts[4].value == Decimal("123.4")
+
+
+@pytest.mark.parametrize(
+    ("fact_index", "coefficient", "exponent", "display_value", "display_unit"),
+    [
+        (0, "75", -2, Decimal("75"), "%"),
+        (0, "123456789123456789", -18, Decimal("12.3456789123456789"), "%"),
+        (3, "29715", -2, Decimal("24"), "Cel"),
+        (3, "273149", -3, Decimal("-0.001"), "Cel"),
+    ],
+)
+def test_canonical_wire_conversion_preserves_raw_number_and_display_value(
+    fact_index, coefficient, exponent, display_value, display_unit
+) -> None:
+    payload = _payload()
+    snapshot = payload["data"]["semantic_storage_current"]["snapshot"]
+    quantity = snapshot["facts"][fact_index]["candidates"][0]["value"]["quantity"]
+    quantity["number"] = {"coefficient": coefficient, "exponent10": exponent}
+    original = deepcopy(payload)
+
+    with localcontext() as context:
+        context.prec = 3
+        fact = storage_m2m.parse_m2m_response(payload, expected_asset_ref=ASSET).facts[fact_index]
+
+    assert fact.value == display_value
+    assert fact.unit == display_unit
+    assert (fact.coefficient, fact.scale) == (coefficient, exponent)
+    assert fact.key == (FACTS[fact_index][0], "pack", PACK)
+    assert payload == original
+
+
+@pytest.mark.parametrize(("fact_index", "legacy_unit"), [(0, "unit.percent"), (3, "unit.celsius")])
+def test_noncanonical_wire_unit_makes_only_that_reading_unavailable(fact_index, legacy_unit) -> None:
+    payload = _payload()
+    snapshot = payload["data"]["semantic_storage_current"]["snapshot"]
+    snapshot["facts"][fact_index]["candidates"][0]["value"]["quantity"]["unit"] = legacy_unit
+
+    facts = storage_m2m.parse_m2m_response(payload, expected_asset_ref=ASSET).facts
+    assert (facts[fact_index].value, facts[fact_index].availability) == (None, "UNAVAILABLE")
+    assert all(fact.availability == "AVAILABLE" for index, fact in enumerate(facts) if index != fact_index)
+
+
+@pytest.mark.parametrize("change", [
+    {"resource_id": "resource:other"}, {"kind": "resource.battery"}, {"state": "retired"},
+])
+def test_facts_must_describe_a_current_battery_pack_of_the_reply(change) -> None:
+    payload = _payload()
+    payload["data"]["semantic_storage_current"]["snapshot"]["resources"][0].update(change)
+    with pytest.raises(storage_m2m.StorageM2MProtocolError):
+        storage_m2m.parse_m2m_response(payload, expected_asset_ref=ASSET)
 
 
 @pytest.mark.parametrize("length", [96, 97, 256])
 def test_semreg_asset_id_above_legacy_key_limit_refreshes_with_stable_ids(length: int) -> None:
     asset_ref = "a" * length
     snapshot = storage_m2m.parse_m2m_response(
-        _payload(asset_ref=asset_ref), expected_asset_ref=asset_ref
+        _payload(asset_ref=asset_ref, pack=asset_ref), expected_asset_ref=asset_ref
     )
     unique_id = storage_m2m.build_storage_unique_id(
-        "entry-1", asset_ref, "storage.state.soc", ("pack", asset_ref)
+        "entry-1", "storage.state.soc", ("pack", asset_ref)
     )
     assert snapshot.asset_ref == asset_ref
     assert all(fact.dimension == ("pack", asset_ref) for fact in snapshot.facts)
     assert unique_id == storage_m2m.build_storage_unique_id(
-        "entry-1", asset_ref, "storage.state.soc", ("pack", asset_ref)
+        "entry-1", "storage.state.soc", ("pack", asset_ref)
     )
 
 
@@ -248,8 +313,8 @@ def test_persisted_descriptor_survives_enabled_boundary_restart_with_its_stable_
         "asset_ref": ASSET,
         "descriptors": [{
             "fact_id": "storage.state.soc",
-            "dimension": {"kind": "pack", "value": ASSET},
-            "unique_id": "entry-1-storage-persisted-soc",
+            "dimension": {"kind": "pack", "value": PACK},
+            "unique_id": "entry-1|resource:storage-pack|persisted-soc",
         }],
     }
     first = storage_m2m.load_storage_descriptor_store(
@@ -259,8 +324,8 @@ def test_persisted_descriptor_survives_enabled_boundary_restart_with_its_stable_
     restarted = storage_m2m.load_storage_descriptor_store(
         persisted, entry_id="entry-1", asset_ref=ASSET
     )
-    assert restarted[0].unique_id == "entry-1-storage-persisted-soc"
-    assert restarted[0].key == ("storage.state.soc", "pack", ASSET)
+    assert restarted[0].unique_id == "entry-1|resource:storage-pack|persisted-soc"
+    assert restarted[0].key == ("storage.state.soc", "pack", PACK)
 
     class Entry:
         entry_id = "entry-1"
@@ -302,13 +367,13 @@ def test_persisted_descriptor_survives_enabled_boundary_restart_with_its_stable_
     )
     boundary = asyncio.run(storage_m2m.async_setup_storage_m2m_boundary(object(), Entry(), scan_interval=60))
     assert boundary is not None
-    assert boundary.coordinator.data.descriptors[0].unique_id == "entry-1-storage-persisted-soc"
+    assert boundary.coordinator.data.descriptors[0].unique_id == "entry-1|resource:storage-pack|persisted-soc"
 
 
 @pytest.mark.parametrize("descriptor", [
-    {"fact_id": "storage.unknown", "dimension": {"kind": "pack", "value": ASSET}, "unique_id": "entry-1-storage-invalid"},
-    {"fact_id": "storage.state.soc", "dimension": {"kind": "scope", "value": "total"}, "unique_id": "entry-1-storage-invalid"},
-    {"fact_id": "storage.state.soc", "dimension": {"kind": "pack", "value": "asset:other-storage"}, "unique_id": "entry-1-storage-invalid"},
+    {"fact_id": "storage.unknown", "dimension": {"kind": "pack", "value": PACK}, "unique_id": "entry-1|invalid"},
+    {"fact_id": "storage.state.soc", "dimension": {"kind": "scope", "value": "total"}, "unique_id": "entry-1|invalid"},
+    {"fact_id": "storage.state.soc", "dimension": {"kind": "pack", "value": PACK}, "unique_id": "entry-1-storage-invalid"},
 ])
 def test_invalid_persisted_descriptor_fails_closed(descriptor) -> None:
     with pytest.raises(storage_m2m.StorageM2MProtocolError):
@@ -316,20 +381,6 @@ def test_invalid_persisted_descriptor_fails_closed(descriptor) -> None:
             {"schema_version": 1, "asset_ref": ASSET, "descriptors": [descriptor]},
             entry_id="entry-1",
             asset_ref=ASSET,
-        )
-
-
-def test_descriptor_serializer_rejects_a_different_pack_asset() -> None:
-    with pytest.raises(storage_m2m.StorageM2MProtocolError, match="descriptor asset"):
-        storage_m2m.serialize_storage_descriptor_store(
-            ASSET,
-            (
-                storage_m2m.StorageM2MDescriptor(
-                    "storage.state.soc",
-                    ("pack", "asset:other-storage"),
-                    "entry-1-storage-invalid",
-                ),
-            ),
         )
 
 
@@ -374,3 +425,30 @@ def test_rejected_update_keeps_last_accepted_coordinator_facts() -> None:
     second = asyncio.run(value._async_update_data())
     assert second.facts == first.facts
     assert second.error == "contract_failure"
+
+
+def test_the_served_reply_keeps_the_existing_display_values_and_units() -> None:
+    path = Path(__file__).parent / "fixtures" / "gateway_m2m_storage_si.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    asset = payload["data"]["semantic_storage_current"]["snapshot"]["asset_id"]
+    snapshot = storage_m2m.parse_m2m_response(payload, expected_asset_ref=asset)
+    assert {fact.fact_id: (fact.value, fact.unit) for fact in snapshot.facts} == {
+        "storage.capacity.charge": (Decimal("0.5"), "Ah"),
+        "storage.capacity.discharge": (Decimal("0.6"), "Ah"),
+        "storage.pack.current": (Decimal(-1), "A"),
+        "storage.pack.voltage": (Decimal(52), "V"),
+        "storage.state.soc": (Decimal(75), "%"),
+        "storage.status.operating": ("active", "1"),
+        "storage.temperature.pack": (Decimal(25), "Cel"),
+    }
+    assert all((fact.availability, fact.freshness) == ("AVAILABLE", "FRESH") for fact in snapshot.facts)
+    pack, = {fact.dimension[1] for fact in snapshot.facts}
+    assert pack == payload["data"]["semantic_storage_current"]["snapshot"]["resources"][0]["resource_id"]
+
+
+@pytest.mark.parametrize("field", ["entry", "element", "pack"])
+def test_each_identity_field_changes_the_unique_id(field) -> None:
+    base = ("entry-1", "storage.state.soc", ("pack", PACK))
+    changed = {"entry": ("entry-2", *base[1:]), "element": (base[0], "storage.pack.voltage", base[2]),
+               "pack": (*base[:2], ("pack", "resource:other"))}[field]
+    assert storage_m2m.build_storage_unique_id(*changed) != storage_m2m.build_storage_unique_id(*base)

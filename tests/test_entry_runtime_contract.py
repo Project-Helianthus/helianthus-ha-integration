@@ -32,7 +32,6 @@ RUNTIME_KEYS = (
     "pv_m2m_coordinator", "pv_m2m_boundary", "pv_m2m_option_signature",
     "storage_m2m_coordinator", "storage_m2m_boundary", "storage_m2m_option_signature",
     "evse_m2m_coordinator", "evse_m2m_boundary", "evse_m2m_option_signature",
-    "semantic_asset_selection_signature",
     "graphql_client", "subscription_task", "unsub_listeners",
     "daemon_device_id", "adapter_device_id", "boiler_device_id", "regulator_device_id",
     "vr71_device_id", "regulator_manufacturer", "regulator_bus_address",
@@ -161,12 +160,11 @@ class SetupTail:
         self.failure, self.optional, self.callback = failure, optional, callback
         self.record = phase_recorder(self.events, failure, self.error)
         self.entry = PublishingEntry(self._published, entry_id="synthetic-entry", data={},
-                                     options={"semantic_asset_ids": ["asset:synthetic"]})
+                                     options={})
         self.entry.add_update_listener = self._add_update_listener
         self.values = {key: object() for key in RUNTIME_KEYS}
         self.values["boiler_device_id"], self.values["regulator_device_id"] = BOILER_CASES[parents]
-        self.values.update(adapter_device_id=ADAPTER, semantic_asset_selection_signature=("asset:synthetic",),
-                           snapshot=None if optional else SimpleNamespace(
+        self.values.update(adapter_device_id=ADAPTER, snapshot=None if optional else SimpleNamespace(
                                async_close=self._closer("close-snapshot")))
         self.values["eebus_admin_coordinator"] = SimpleNamespace(
             lifecycle=SimpleNamespace(action_broker=self.values["eebus_admin_action_broker"]))
@@ -289,8 +287,8 @@ class SetupTail:
         if self.callback:
             self.entry.runtime_data.semantic_snapshot_sensors_setup = lambda: self.record("sensors")
 
-    async def snapshot(self, actual_hass, actual_entry, client, interval, capabilities):
-        assert actual_hass is self.hass and actual_entry is self.entry
+    async def snapshot(self, actual_hass, client, interval, capabilities):
+        assert actual_hass is self.hass
         assert client is self.values["graphql_client"] and interval == 60
         assert capabilities is self.capabilities
         assert self.entry.runtime_data.semantic_snapshot_attached is False
@@ -572,7 +570,7 @@ def test_each_published_field_has_exactly_one_writer():
         start, end = function_span(sources[owner], writer)
         counts[field] = sources[owner][start:end].count(prefix)
     assert set(counts.values()) == {1}, counts
-    assert len(counts) == 25
+    assert len(counts) == 24
 
 
 def test_runtime_type_matches_publication_and_conditional_fields():

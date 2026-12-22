@@ -5,13 +5,12 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
-import hashlib
 import json
 import logging
 import re
 import ssl
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
@@ -25,6 +24,9 @@ from .const import (
     CONF_STORAGE_M2M_ENDPOINT,
     DEFAULT_STORAGE_M2M_ENABLED,
 )
+from .graph_read import GraphReadError, decode_resource
+from .resource_identity import resource_entity_unique_id
+from .unit_conversion import UnitConversion, to_display
 
 _LOGGER = logging.getLogger(__name__)
 PUBLIC_GRAPHQL_SEMANTIC_STORAGE_V1 = "PUBLIC_GRAPHQL_SEMANTIC_STORAGE_V1"
@@ -43,18 +45,21 @@ _DEFINITION_ID_RE = re.compile(r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$")
 _ASSET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*$")
 
 # The seven accepted facts in the public Storage projection.  The dimension is
-# deliberately the configured SemReg asset ID, never a vendor, transport, or
-# register identity.
+# the served battery-pack resource ID, never a vendor, transport, or register
+# identity.
 _FACTS = {
-    "storage.state.soc": ("quantity", "unit.percent", "%", "exact", None),
+    "storage.state.soc": ("quantity", "unit.ratio", "%", "exact", None),
     "storage.pack.voltage": ("quantity", "unit.volt", "V", "exact", None),
     "storage.pack.current": ("quantity", "unit.ampere", "A", "transformed", "provenance"),
-    "storage.temperature.pack": ("quantity", "unit.celsius", "Cel", "exact", None),
+    "storage.temperature.pack": ("quantity", "unit.kelvin", "Cel", "exact", None),
     "storage.capacity.charge": ("quantity", "unit.ampere_hour", "Ah", "transformed", "policy"),
     "storage.capacity.discharge": ("quantity", "unit.ampere_hour", "Ah", "transformed", "policy"),
     "storage.status.operating": ("symbol", "", "1", "transformed", "symbol"),
 }
-_DESCRIPTOR_DIMENSIONS = {fact_id: {"pack"} for fact_id in _FACTS}
+_DISPLAY_CONVERSIONS = {
+    "storage.state.soc": UnitConversion.RATIO_TO_PERCENT,
+    "storage.temperature.pack": UnitConversion.KELVIN_POINT_TO_CELSIUS,
+}
 _WITHHELD_OPERATING_REASON = "unsupported_or_withheld"
 
 class StorageM2MError(Exception): pass
@@ -63,9 +68,9 @@ class StorageM2MTransportError(StorageM2MError): pass
 class StorageM2MRemoteError(StorageM2MError):
     def __init__(self, code: str) -> None:
         super().__init__(code); self.code = code
-def _validate_descriptor_dimension(dimension: tuple[str, str]) -> None:
-    if dimension[0] != "pack":
-        raise StorageM2MProtocolError("invalid descriptor dimension")
+def _validate_descriptor_identity(fact_id: str, dimension: tuple[str, str]) -> None:
+    if fact_id not in _FACTS or dimension[0] != "pack":
+        raise StorageM2MProtocolError("unsupported descriptor identity")
     _asset_ref(dimension[1], "descriptor pack")
 
 @dataclass(frozen=True)
@@ -120,8 +125,19 @@ def _loss_source_items(value: object, context: str) -> tuple[str, ...]:
         raise StorageM2MProtocolError(f"invalid {context}")
     return items
 def _revisions(value: object, context: str) -> tuple[str, ...]:
-    item = _map(value, {"semantic", "identity", "facts", "services", "capabilities"}, context)
-    return tuple(_text(item[k], f"{context} {k}", 32) for k in ("semantic", "identity", "facts", "services", "capabilities"))
+    item = _map(value, {"semantic", "identity", "facts", "services", "capabilities"}, context, {"structure"})
+    return tuple(_text(item[k], f"{context} {k}", 32) for k in ("semantic", "identity", "facts", "services", "capabilities", "structure") if k in item)
+def _packs(value: object) -> frozenset[str]:
+    """Return the current battery packs among the reply's own graph records."""
+    if not isinstance(value, list):
+        raise StorageM2MProtocolError("invalid snapshot resources")
+    try:
+        resources = [decode_resource(raw) for raw in value]
+    except GraphReadError as exc:
+        raise StorageM2MProtocolError("invalid snapshot resource") from exc
+    if len({item.resource_id for item in resources}) != len(resources):
+        raise StorageM2MProtocolError("duplicate snapshot resource")
+    return frozenset(item.resource_id for item in resources if item.kind == "resource.battery_pack" and item.anchor_class == "equipment" and item.state == "current")
 def _key(value: object, context: str) -> tuple[str, str, str]:
     item = _map(value, {"pack_id", "pack_version", "fact_id", "dimensions"}, context)
     if item["pack_id"] != "helianthus.pack.storage" or item["pack_version"] != "1.1.0" or not isinstance(item["dimensions"], list) or len(item["dimensions"]) != 1: raise StorageM2MProtocolError(f"invalid {context}")
@@ -153,10 +169,14 @@ def _candidate_value(
     try:
         if value is None:
             raise StorageM2MProtocolError(f"missing {context} value")
-        return _value(value, kind, unit, context)
+        parsed, coefficient, scale = _value(value, kind, unit, context)
     except StorageM2MProtocolError as exc:
         _LOGGER.warning("Storage reading unavailable for %s: %s", fact_id, exc)
         return None, None, None
+    conversion = _DISPLAY_CONVERSIONS.get(fact_id)
+    if conversion is not None and isinstance(parsed, Decimal):
+        parsed = to_display(parsed, conversion)
+    return parsed, coefficient, scale
 
 
 def _origin(value: object, context: str) -> str:
@@ -165,12 +185,12 @@ def _origin(value: object, context: str) -> str:
     for evidence in item["evidence"]: _digest(_map(evidence, {"owner", "kind", "digest", "contract", "access", "redaction"}, context)["digest"], context)
     return _text(item["origin_id"], context, 255)
 
-def _candidate(raw: object, index: int, expected_asset_ref: str, source_identity: tuple[str, str, str, str]) -> tuple[StorageM2MFact | None, str, tuple[str, str, str], str]:
+def _candidate(raw: object, index: int, expected_asset_ref: str, packs: frozenset[str], source_identity: tuple[str, str, str, str]) -> tuple[StorageM2MFact | None, str, tuple[str, str, str], str]:
     context = f"snapshot fact {index}"; envelope = _map(raw, {"asset_id", "key", "candidates", "conflicts", "revision"}, context)
     if envelope["asset_id"] != expected_asset_ref: raise StorageM2MProtocolError(f"invalid {context} asset")
     _text(envelope["revision"], f"{context} revision", 32)
     semantic_key = _key(envelope["key"], context)
-    if semantic_key[2] != expected_asset_ref:
+    if semantic_key[2] not in packs:
         raise StorageM2MProtocolError(f"invalid {context} dimension")
     mapping = _FACTS.get(semantic_key[0])
     if not isinstance(envelope["candidates"], list) or len(envelope["candidates"]) != 1 or envelope["conflicts"] != []: raise StorageM2MProtocolError(f"invalid {context}")
@@ -203,7 +223,7 @@ def _candidate(raw: object, index: int, expected_asset_ref: str, source_identity
     parsed, coefficient, scale = _candidate_value(
         candidate.get("value"), kind, semantic_unit, fact_id, context
     )
-    return StorageM2MFact(fact_id, ("pack", expected_asset_ref), parsed, coefficient, scale, unit, "GOOD", "PENDING", "PENDING", "policy:gateway-storage-native-receipt", origin), candidate_id, semantic_key, revision
+    return StorageM2MFact(fact_id, ("pack", semantic_key[2]), parsed, coefficient, scale, unit, "GOOD", "PENDING", "PENDING", "policy:gateway-storage-native-receipt", origin), candidate_id, semantic_key, revision
 
 def _error(payload: Mapping[str, Any]) -> None:
     item = _map(payload, {"data", "errors"}, "error envelope")
@@ -214,21 +234,21 @@ def _error(payload: Mapping[str, Any]) -> None:
     raise StorageM2MRemoteError(code)
 
 
-def _identity(snapshot: Mapping[str, Any], expected_asset_ref: str) -> tuple[str, str, str, str]:
+def _identity(snapshot: Mapping[str, Any], expected_asset_ref: str, packs: frozenset[str]) -> tuple[str, str, str, str]:
     """Verify the one configured asset is bound to one current SemReg source."""
     sources, bindings, links = snapshot["sources"], snapshot["bindings"], snapshot["identity_links"]
     if not isinstance(sources, list) or not isinstance(bindings, list) or not isinstance(links, list) or len(sources) != 1 or len(bindings) != 1 or len(links) != 1:
         raise StorageM2MProtocolError("invalid storage identity")
     source = _map(sources[0], {"source_id", "source_epoch_id", "protocol_id", "profile_id", "profile_version", "registry_evidence", "started_at", "state", "revision"}, "storage source")
     binding = _map(bindings[0], {"binding_id", "asset_id", "source_id", "source_epoch_id", "driver_generation", "native_resource", "state", "revision"}, "storage binding")
-    link = _map(links[0], {"asset_id", "binding_id", "state", "basis", "revision"}, "storage identity link")
+    link = _map(links[0], {"asset_id", "binding_id", "state", "basis", "revision"}, "storage identity link", {"resource", "key"})
     source_id = _text(source["source_id"], "storage source id", 256)
     epoch_id = _text(source["source_epoch_id"], "storage source epoch", 256)
     binding_id = _text(binding["binding_id"], "storage binding id", 256)
     driver_generation = _driver_generation(
         binding["driver_generation"], "storage binding driver generation"
     )
-    if source["state"] != "current" or binding["asset_id"] != expected_asset_ref or binding["source_id"] != source_id or binding["source_epoch_id"] != epoch_id or binding["state"] != "current" or link["asset_id"] != expected_asset_ref or link["binding_id"] != binding_id or link["state"] != "qualified":
+    if source["state"] != "current" or binding["asset_id"] != expected_asset_ref or binding["source_id"] != source_id or binding["source_epoch_id"] != epoch_id or binding["state"] != "current" or link["asset_id"] != expected_asset_ref or link["binding_id"] != binding_id or link["state"] != "qualified" or link.get("resource", next(iter(packs), None)) not in packs:
         raise StorageM2MProtocolError("invalid storage identity")
     _text(source["protocol_id"], "storage protocol", 256)
     _text(source["profile_id"], "storage profile", 256)
@@ -240,7 +260,7 @@ def _identity(snapshot: Mapping[str, Any], expected_asset_ref: str) -> tuple[str
         raise StorageM2MProtocolError("invalid storage identity basis")
     _origin({"origin_id": "identity", "kind": "native_observation", "evidence": link["basis"]}, "storage identity basis")
     return source_id, epoch_id, binding_id, driver_generation
-def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], expected_asset_ref: str, published: set[tuple[str, str, str]]) -> None:
+def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], published: set[tuple[str, str, str]]) -> None:
     item = _map(value, {"contract", "manifest", "snapshot_id", "revisions", "requested", "dispositions"}, "projection")
     if item["contract"] != "helianthus.semantic.projection/v1" or item["snapshot_id"] != snapshot_id or _revisions(item["revisions"], "projection revisions") != revisions: raise StorageM2MProtocolError("invalid projection binding")
     manifest = _map(item["manifest"], {"target_id", "target_version", "kernel_version", "pack_versions", "mapping_revision"}, "projection manifest")
@@ -267,7 +287,7 @@ def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], exp
             raise StorageM2MProtocolError("invalid storage projection disposition")
         if isinstance(disposition["source_keys"], list) and len(disposition["source_keys"]) == 1:
             key = _key(disposition["source_keys"][0], "projection source")
-            if key[0] != fact_id or key[2] != expected_asset_ref:
+            if key[0] != fact_id:
                 raise StorageM2MProtocolError("invalid projection source")
             losses = disposition["loss"]
             if not isinstance(losses, list) or len(losses) > M2M_MAX_FACTS: raise StorageM2MProtocolError("invalid projection loss")
@@ -303,11 +323,12 @@ def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> StorageM2
     if not isinstance(payload, Mapping): raise StorageM2MProtocolError("response envelope must be an object")
     if "errors" in payload: _error(payload)
     current = _map(_map(_map(payload, {"data"}, "success envelope")["data"], {"semantic_storage_current"}, "success data")["semantic_storage_current"], {"snapshot", "evaluation", "selections", "projection"}, "semantic Storage current")
-    snapshot = _map(current["snapshot"], {"contract", "snapshot_id", "asset_id", "revisions", "evaluated_at", "evaluate_monotonic", "sources", "bindings", "identity_links", "facts", "services", "capabilities", "fences", "cursors"}, "snapshot", {"retained_observations"})
+    snapshot = _map(current["snapshot"], {"contract", "snapshot_id", "asset_id", "revisions", "evaluated_at", "evaluate_monotonic", "sources", "bindings", "identity_links", "facts", "services", "capabilities", "fences", "cursors", "resources"}, "snapshot", {"retained_observations", "relations", "relation_absences"})
     if snapshot["contract"] != "helianthus.semantic.kernel/v1" or snapshot["asset_id"] != expected_asset_ref or not isinstance(snapshot["facts"], list) or len(snapshot["facts"]) > M2M_MAX_FACTS: raise StorageM2MProtocolError("invalid snapshot")
     snapshot_id, revisions = _text(snapshot["snapshot_id"], "snapshot id", 255), _revisions(snapshot["revisions"], "snapshot revisions")
-    source_identity = _identity(snapshot, expected_asset_ref)
-    candidates = [_candidate(raw, index, expected_asset_ref, source_identity) for index, raw in enumerate(snapshot["facts"])]
+    packs = _packs(snapshot["resources"])
+    source_identity = _identity(snapshot, expected_asset_ref, packs)
+    candidates = [_candidate(raw, index, expected_asset_ref, packs, source_identity) for index, raw in enumerate(snapshot["facts"])]
     if len({key for _, _, key, _ in candidates}) != len(candidates): raise StorageM2MProtocolError("duplicate semantic fact key")
     bindings = {candidate_id: (key, revision) for _, candidate_id, key, revision in candidates}
     ids = set(bindings)
@@ -341,7 +362,7 @@ def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> StorageM2
             )
         )
     if len({fact.key for fact in facts}) != len(facts): raise StorageM2MProtocolError("duplicate mapped fact")
-    _projection(current["projection"], snapshot_id, revisions, expected_asset_ref, published)
+    _projection(current["projection"], snapshot_id, revisions, published)
     return StorageM2MSnapshot(expected_asset_ref, snapshot_id, revisions, digest, tuple(facts))
 
 def _reject_duplicate_pairs(pairs: Sequence[tuple[str, Any]]) -> dict[str, Any]:
@@ -412,51 +433,30 @@ def validate_storage_m2m_options(options: Mapping[str, object]) -> bool:
     return True
 def storage_m2m_option_signature(options: Mapping[str, object]) -> tuple[object, ...]:
     return tuple(options.get(key) for key in ("scan_interval", CONF_STORAGE_M2M_ENABLED, CONF_STORAGE_M2M_ENDPOINT, CONF_STORAGE_M2M_ASSET_REF, CONF_STORAGE_M2M_CA_CERT_FILE, CONF_STORAGE_M2M_CLIENT_CERT_FILE, CONF_STORAGE_M2M_CLIENT_KEY_FILE))
-def build_storage_unique_id(entry_id: str, asset_ref: str, fact_id: str, dimension: tuple[str, str]) -> str:
-    if not fact_id or len(dimension) != 2 or not all(dimension): raise StorageM2MProtocolError("invalid descriptor")
-    asset_ref = _asset_ref(asset_ref, "asset reference")
-    _validate_descriptor_dimension(dimension)
-    return f"{entry_id}-storage-{hashlib.sha256(json.dumps([asset_ref, fact_id, *dimension], separators=(',', ':')).encode()).hexdigest()}"
-def build_storage_device_identifier(entry_id: str, asset_ref: str) -> tuple[str, str]:
-    asset_ref = _asset_ref(asset_ref, "asset reference")
-    return ("helianthus", f"{entry_id}-storage-asset-{hashlib.sha256(asset_ref.encode()).hexdigest()}")
+def build_storage_unique_id(entry_id: str, fact_id: str, dimension: tuple[str, str]) -> str:
+    _validate_descriptor_identity(fact_id, dimension)
+    return resource_entity_unique_id(entry_id, dimension[1], fact_id, ({"id": "storage.dimension.pack", "value": {"kind": "text", "text": dimension[1]}},))
 def load_storage_descriptor_store(raw: object, *, entry_id: str, asset_ref: str) -> tuple[StorageM2MDescriptor, ...]:
     asset_ref = _asset_ref(asset_ref, "asset reference")
     if raw is None: return ()
     store = _map(raw, {"schema_version", "asset_ref", "descriptors"}, "descriptor store")
     if store["asset_ref"] != asset_ref: return ()
-    if isinstance(store["schema_version"], bool) or not isinstance(store["schema_version"], int) or store["schema_version"] not in {0, _DESCRIPTOR_SCHEMA_VERSION} or not isinstance(store["descriptors"], list) or len(store["descriptors"]) > M2M_MAX_FACTS: raise StorageM2MProtocolError("unsupported descriptor store")
+    if isinstance(store["schema_version"], bool) or store["schema_version"] != _DESCRIPTOR_SCHEMA_VERSION or not isinstance(store["descriptors"], list) or len(store["descriptors"]) > M2M_MAX_FACTS: raise StorageM2MProtocolError("unsupported descriptor store")
     result = []
     for raw_descriptor in store["descriptors"]:
-        if store["schema_version"] == 0:
-            item = _map(raw_descriptor, {"fact_id", "dimension_key", "dimension_value", "unique_id"}, "legacy descriptor")
-            dimension = (_text(item["dimension_key"], "legacy descriptor"), _text(item["dimension_value"], "legacy descriptor"))
-        else:
-            item = _map(raw_descriptor, {"fact_id", "dimension", "unique_id"}, "descriptor")
-            raw_dimension = item["dimension"]
-            if isinstance(raw_dimension, Mapping) and set(raw_dimension) == {"kind", "value"}:
-                dimension = (_text(raw_dimension["kind"], "descriptor"), _text(raw_dimension["value"], "descriptor"))
-            elif isinstance(raw_dimension, Mapping) and len(raw_dimension) == 1:
-                kind, value = next(iter(raw_dimension.items()))
-                wire_kind = _text(kind, "descriptor")
-                kind = {"pack": "pack"}.get(wire_kind)
-                if kind is None: raise StorageM2MProtocolError("invalid descriptor dimension")
-                dimension = (kind, _text(value, "descriptor"))
-            else: raise StorageM2MProtocolError("invalid descriptor dimension")
-        descriptor = StorageM2MDescriptor(_text(item["fact_id"], "descriptor"), dimension, _text(item["unique_id"], "descriptor", 255))
-        _validate_descriptor_dimension(descriptor.dimension)
-        if descriptor.dimension[1] != asset_ref: raise StorageM2MProtocolError("descriptor asset does not match store")
-        if descriptor.fact_id not in _DESCRIPTOR_DIMENSIONS or descriptor.dimension[0] not in _DESCRIPTOR_DIMENSIONS[descriptor.fact_id]: raise StorageM2MProtocolError("unsupported descriptor identity")
-        if not descriptor.unique_id.startswith(f"{entry_id}-storage-"): raise StorageM2MProtocolError("descriptor unique id belongs to another entry")
+        item = _map(raw_descriptor, {"fact_id", "dimension", "unique_id"}, "descriptor")
+        raw_dimension = _map(item["dimension"], {"kind", "value"}, "descriptor dimension")
+        dimension = (_text(raw_dimension["kind"], "descriptor"), _text(raw_dimension["value"], "descriptor"))
+        descriptor = StorageM2MDescriptor(_text(item["fact_id"], "descriptor"), dimension, _text(item["unique_id"], "descriptor", 4096))
+        _validate_descriptor_identity(descriptor.fact_id, descriptor.dimension)
+        if not descriptor.unique_id.startswith(quote(entry_id, safe="") + "|"): raise StorageM2MProtocolError("descriptor unique id belongs to another entry")
         result.append(descriptor)
     if len({item.key for item in result}) != len(result) or len({item.unique_id for item in result}) != len(result): raise StorageM2MProtocolError("duplicate descriptor")
     return tuple(result)
 def serialize_storage_descriptor_store(asset_ref: str, descriptors: Sequence[StorageM2MDescriptor]) -> dict[str, object]:
     asset_ref = _asset_ref(asset_ref, "asset reference")
     if len(descriptors) > M2M_MAX_FACTS or len({item.key for item in descriptors}) != len(descriptors) or len({item.unique_id for item in descriptors}) != len(descriptors): raise StorageM2MProtocolError("invalid descriptor store")
-    for descriptor in descriptors:
-        _validate_descriptor_dimension(descriptor.dimension)
-        if descriptor.dimension[1] != asset_ref: raise StorageM2MProtocolError("descriptor asset does not match store")
+    for descriptor in descriptors: _validate_descriptor_identity(descriptor.fact_id, descriptor.dimension)
     return {"schema_version": _DESCRIPTOR_SCHEMA_VERSION, "asset_ref": asset_ref, "descriptors": [{"fact_id": item.fact_id, "dimension": {"kind": item.dimension[0], "value": item.dimension[1]}, "unique_id": item.unique_id} for item in descriptors]}
 async def async_persist_storage_descriptor_store(hass: object, entry: object, *, asset_ref: str, descriptors: Sequence[StorageM2MDescriptor]) -> None:
     options = dict(getattr(entry, "options", {}) or {}); store = serialize_storage_descriptor_store(asset_ref, descriptors)
@@ -477,7 +477,7 @@ class HelianthusStorageM2MCoordinator(DataUpdateCoordinator[StorageM2MCoordinato
         descriptors = list(previous.descriptors); known = {item.key for item in descriptors}
         for fact in snapshot.facts:
             if fact.key not in known and len(descriptors) < M2M_MAX_FACTS:
-                descriptor = StorageM2MDescriptor(fact.fact_id, fact.dimension, build_storage_unique_id(self._entry_id, self.asset_ref, fact.fact_id, fact.dimension)); descriptors.append(descriptor); known.add(descriptor.key)
+                descriptor = StorageM2MDescriptor(fact.fact_id, fact.dimension, build_storage_unique_id(self._entry_id, fact.fact_id, fact.dimension)); descriptors.append(descriptor); known.add(descriptor.key)
         descriptors_tuple = tuple(descriptors)
         if descriptors_tuple != previous.descriptors: await self._persist(descriptors_tuple)
         self.data = StorageM2MCoordinatorData(descriptors_tuple, {fact.key: fact for fact in snapshot.facts}, True, None); return self.data

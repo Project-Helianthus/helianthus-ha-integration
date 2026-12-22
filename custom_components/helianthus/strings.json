@@ -47,11 +47,8 @@
         }
       },
       "settings": {
-        "data_description": {
-          "semantic_asset_ids": "Enter up to 32 distinct opaque IDs, each 1–256 UTF-8 bytes. Each list item is one complete ID; spaces, case, commas and newlines are preserved. An empty list clears selection. Changes take effect on entry reload."
-        },
+        "data_description": {},
         "data": {
-          "semantic_asset_ids": "Semantic asset IDs",
           "scan_interval": "Scan interval",
           "use_subscriptions": "Use subscriptions",
           "zone_schedule_helpers": "Zone schedule helpers",
@@ -161,7 +158,6 @@
       }
     },
     "error": {
-      "semantic_asset_ids_invalid": "Use a list of up to 32 distinct, nonempty strings, each at most 256 UTF-8 bytes. IDs are preserved exactly.",
       "pv_m2m_invalid": "SemReg PV requires the dedicated HTTPS route, one asset reference, and a server CA certificate file reference. Client certificate and key files are optional and must be configured together.",
       "semantic_m2m_invalid": "Each enabled SemReg consumer requires its dedicated HTTPS route, one asset reference, and a server CA certificate file reference. Client certificate and key files are optional and must be configured together.",
       "invalid_request": "The eeBUS action request was rejected as invalid.",
@@ -425,6 +421,222 @@
       },
       "hours_till_service": {
         "name": "Hours Till Service"
+      },
+      "pv_dc_voltage": {
+        "name": "DC voltage {component}"
+      },
+      "pv_dc_current": {
+        "name": "DC current {component}"
+      },
+      "pv_dc_power": {
+        "name": "DC power {component}"
+      },
+      "pv_ac_voltage": {
+        "name": "AC voltage {component}"
+      },
+      "pv_ac_current": {
+        "name": "AC current {component}"
+      },
+      "pv_ac_active_power": {
+        "name": "Active power {component}"
+      },
+      "pv_ac_frequency": {
+        "name": "AC frequency"
+      },
+      "pv_ac_power_factor": {
+        "name": "Power factor"
+      },
+      "pv_energy_generated": {
+        "name": "Generated energy"
+      },
+      "pv_temperature_inverter": {
+        "name": "Inverter temperature"
+      },
+      "pv_limit_active_power": {
+        "name": "Active power limit"
+      },
+      "pv_limit_export_power": {
+        "name": "Export power limit"
+      },
+      "pv_status_operating": {
+        "name": "Operating status"
+      },
+      "pv_status_derating": {
+        "name": "Derating status"
+      },
+      "pv_status_fault": {
+        "name": "Fault status"
+      },
+      "pv_dc_aggregate_voltage": {
+        "name": "Total DC voltage"
+      },
+      "pv_dc_aggregate_current": {
+        "name": "Total DC current"
+      },
+      "pv_dc_aggregate_power": {
+        "name": "Total DC power"
+      },
+      "pv_ac_aggregate_voltage": {
+        "name": "Total AC voltage"
+      },
+      "pv_ac_aggregate_current": {
+        "name": "Total AC current"
+      },
+      "pv_ac_aggregate_active_power": {
+        "name": "Total active power"
+      },
+      "storage_state_soc": {
+        "name": "State of charge"
+      },
+      "storage_state_soh": {
+        "name": "State of health"
+      },
+      "storage_pack_voltage": {
+        "name": "Pack voltage"
+      },
+      "storage_pack_current": {
+        "name": "Pack current"
+      },
+      "storage_pack_power": {
+        "name": "Pack power"
+      },
+      "storage_energy_charged": {
+        "name": "Charged energy"
+      },
+      "storage_energy_discharged": {
+        "name": "Discharged energy"
+      },
+      "storage_capacity_charge": {
+        "name": "Charged capacity"
+      },
+      "storage_capacity_discharge": {
+        "name": "Discharged capacity"
+      },
+      "storage_temperature_pack": {
+        "name": "Pack temperature"
+      },
+      "storage_temperature_cell": {
+        "name": "Cell temperature {component}"
+      },
+      "storage_cell_voltage_minimum": {
+        "name": "Minimum cell voltage {component}"
+      },
+      "storage_cell_voltage_maximum": {
+        "name": "Maximum cell voltage {component}"
+      },
+      "storage_limit_charge_power": {
+        "name": "Charge power limit {component}"
+      },
+      "storage_limit_discharge_power": {
+        "name": "Discharge power limit {component}"
+      },
+      "storage_status_operating": {
+        "name": "Operating status"
+      },
+      "storage_status_alarm": {
+        "name": "Alarm status"
+      },
+      "storage_status_protection": {
+        "name": "Protection status"
+      },
+      "storage_status_warning": {
+        "name": "Warning status"
+      },
+      "infrastructure_ac_active_power": {
+        "name": "Active power {component}"
+      },
+      "infrastructure_ac_apparent_power": {
+        "name": "Apparent power {component}"
+      },
+      "infrastructure_ac_current": {
+        "name": "AC current {component}"
+      },
+      "infrastructure_ac_frequency": {
+        "name": "AC frequency"
+      },
+      "infrastructure_ac_power_factor": {
+        "name": "Power factor"
+      },
+      "infrastructure_ac_reactive_power": {
+        "name": "Reactive power {component}"
+      },
+      "infrastructure_ac_voltage": {
+        "name": "AC voltage {component}"
+      },
+      "infrastructure_energy_export": {
+        "name": "Exported energy"
+      },
+      "infrastructure_energy_import": {
+        "name": "Imported energy"
+      },
+      "infrastructure_power_apparent": {
+        "name": "Total apparent power"
+      },
+      "infrastructure_power_export_active": {
+        "name": "Export active power"
+      },
+      "infrastructure_power_export_reactive": {
+        "name": "Export reactive power"
+      },
+      "infrastructure_power_import_active": {
+        "name": "Import active power"
+      },
+      "infrastructure_power_import_reactive": {
+        "name": "Import reactive power"
+      },
+      "infrastructure_status_breaker": {
+        "name": "Breaker status"
+      },
+      "infrastructure_status_connection": {
+        "name": "Connection status"
+      },
+      "infrastructure_status_fault": {
+        "name": "Fault status"
+      },
+      "infrastructure_status_readiness": {
+        "name": "Readiness status"
+      },
+      "evse_ac_voltage": {
+        "name": "AC voltage {component}"
+      },
+      "evse_ac_current": {
+        "name": "AC current {component}"
+      },
+      "evse_ac_active_power": {
+        "name": "Active power {component}"
+      },
+      "evse_ac_frequency": {
+        "name": "AC frequency {component}"
+      },
+      "evse_energy_session": {
+        "name": "Session energy"
+      },
+      "evse_energy_lifetime": {
+        "name": "Lifetime energy"
+      },
+      "evse_limit_advertised_current": {
+        "name": "Advertised current limit {component}"
+      },
+      "evse_limit_configured_current": {
+        "name": "Configured current limit {component}"
+      },
+      "evse_limit_allocated_current": {
+        "name": "Allocated current limit {component}"
+      },
+      "evse_limit_actual_current": {
+        "name": "Actual current limit {component}"
+      },
+      "evse_status_connection": {
+        "name": "Connection status {component}"
+      },
+      "evse_status_charging": {
+        "name": "Charging status {component}"
+      },
+      "evse_status_readiness": {
+        "name": "Readiness status {component}"
+      },
+      "evse_status_fault": {
+        "name": "Fault status {component}"
       }
     },
     "binary_sensor": {

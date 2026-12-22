@@ -3,8 +3,8 @@
 This module owns the optional isolated eeBUS admin boundary, the PV, storage
 and EVSE consumer boundaries, the ``ServiceBoundaries`` of the runtime that
 describe them and the option-change listener that reloads the entry when one
-of their options or the semantic asset selection changes. Each boundary that
-is set up registers its release with the entry's ``EntryResources``.
+of their options changes. Each boundary that is set up registers its release
+with the entry's ``EntryResources``.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from .entry_runtime import HelianthusRuntime, ServiceBoundaries
-from .semantic_snapshot_coordinator import semantic_asset_ids
 
 if TYPE_CHECKING:
     from .entry_cleanup import EntryResources
@@ -196,14 +195,6 @@ async def async_setup_m2m_boundaries(
     return M2MBoundaries(pv=pv, storage=storage, evse=evse)
 
 
-def semantic_asset_selection_signature(entry: object) -> tuple[str, ...] | None:
-    """Retain exact validated IDs, or one bounded invalid-selection sentinel."""
-    try:
-        return semantic_asset_ids(entry)
-    except ValueError:
-        return None
-
-
 def _option_reload_signatures(entry: object) -> Iterator[tuple[str, object]]:
     """Yield each reload-signature field with the signature of the entry's current options.
 
@@ -217,7 +208,6 @@ def _option_reload_signatures(entry: object) -> Iterator[tuple[str, object]]:
     yield "pv_m2m_option_signature", pv_m2m_option_signature(entry.options)
     yield "storage_m2m_option_signature", storage_m2m_option_signature(entry.options)
     yield "evse_m2m_option_signature", evse_m2m_option_signature(entry.options)
-    yield "semantic_asset_selection_signature", semantic_asset_selection_signature(entry)
 
 
 def _boundary_coordinator(boundary: object | None) -> object | None:

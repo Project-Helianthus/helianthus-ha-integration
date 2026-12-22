@@ -20,6 +20,7 @@ from .const import (
     DEFAULT_GRAPHQL_TRANSPORT,
     DOMAIN,
 )
+from .resource_identity import is_resource_device_of
 
 _LOGGER = logging.getLogger(__package__)
 
@@ -46,13 +47,13 @@ def identifier_belongs_to_entry(token: str, entry_id: str) -> bool:
     """Return whether a device identifier token is of a family created for the entry.
 
     Known families: daemon, adapter, bus, zone, circuit, radio, cylinder, solar,
-    DHW, energy, boiler, eeBUS administration, and the semantic-snapshot, PV,
-    storage and EVSE asset devices. Fail-safe: any other token that is scoped
-    to the entry id is kept as well.
+    DHW, energy, boiler, eeBUS administration, the resource devices and the EVSE
+    asset device. Fail-safe: any other token that is scoped to the entry id is
+    kept as well.
     """
     if token in {f"daemon-{entry_id}", f"adapter-{entry_id}"}:
         return True
-    return token.startswith(f"{entry_id}-")
+    return token.startswith(f"{entry_id}-") or is_resource_device_of(token, entry_id)
 
 
 def identifier_matches_any_entry(token: str, active_entry_ids: set[str]) -> bool:

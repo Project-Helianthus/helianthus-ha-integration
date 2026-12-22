@@ -81,8 +81,8 @@ def _response():
             "kernel_version": "helianthus.semantic.kernel/v1", "pack_versions": [
                 {"id": "helianthus.pack.pv", "version": "1.0.0"}], "mapping_revision": "1"},
         "snapshot_id": "snapshot:synthetic", "revisions": deepcopy(revisions),
-        "requested": [{"kind": "fact", "item_id": "inverter.ac.power.active"}],
-        "dispositions": [{"kind": "fact", "item_id": "inverter.ac.power.active",
+        "requested": [{"kind": "fact", "item_id": "projection.gateway.pv.inverter.ac.power.active"}],
+        "dispositions": [{"kind": "fact", "item_id": "projection.gateway.pv.inverter.ac.power.active",
                           "outcome": "exact", "source_keys": [deepcopy(key)], "loss": []}],
     }
     return {"data": {"semantic_pv_current": {"snapshot": snapshot, "evaluation": evaluation,
@@ -95,7 +95,7 @@ def _assert_zero_snapshot(result):
     assert result.revisions == EXPECTED_REVISIONS
     assert len(result.facts) == 1
     fact = result.facts[0]
-    assert fact.key == ("pv.ac.power.active", "scope", "total")
+    assert fact.key == ("pv.ac.power.active", "scope", "total", "inverter")
     assert fact.value == Decimal("0")
     assert (fact.coefficient, fact.scale, fact.unit) == ("0", 0, "W")
     assert (fact.quality, fact.availability, fact.freshness) == ("GOOD", "AVAILABLE", "FRESH")

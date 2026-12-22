@@ -700,13 +700,14 @@ def _replay_actual_delayed_inventory_listener() -> None:
     replace("custom_components.helianthus.entry_services", services)
 
     original_sanitize = entry_ownership.async_sanitize_legacy_eebus_admin_entry
-    original_forward = entry_setup._async_forward_platforms_and_finalize
+    original_forward, original_snapshot = (
+        entry_setup._async_forward_platforms_and_finalize, entry_setup.async_setup_semantic_snapshot)
     async def no_sanitize(*_args: object, **_kwargs: object) -> None:
         return None
     async def no_forward(*_args: object, **_kwargs: object) -> None:
         return None
     entry_ownership.async_sanitize_legacy_eebus_admin_entry = no_sanitize
-    entry_setup._async_forward_platforms_and_finalize = no_forward
+    entry_setup._async_forward_platforms_and_finalize = entry_setup.async_setup_semantic_snapshot = no_forward
 
     reloads: list[str] = []
     class ConfigEntries:
@@ -743,7 +744,8 @@ def _replay_actual_delayed_inventory_listener() -> None:
             raise HarnessError("production delayed inventory scheduler reloaded unexpected entry")
     finally:
         entry_ownership.async_sanitize_legacy_eebus_admin_entry = original_sanitize
-        entry_setup._async_forward_platforms_and_finalize = original_forward
+        entry_setup._async_forward_platforms_and_finalize, entry_setup.async_setup_semantic_snapshot = (
+            original_forward, original_snapshot)
         for name, original in saved_modules.items():
             if original is None:
                 sys.modules.pop(name, None)

@@ -419,3 +419,97 @@ STATIC_SENSOR_FIELDS = [
     ("hwc_status", "HWC Status"),
     ("hours_till_service", "Hours Till Service"),
 ]
+
+
+# English names by element. ``component`` names the phase, input, cell or other
+# part of the equipment that the element describes.
+SEMANTIC_ELEMENT_FIELDS = (
+    ("pv_dc_voltage", "DC voltage {component}"),
+    ("pv_dc_current", "DC current {component}"),
+    ("pv_dc_power", "DC power {component}"),
+    ("pv_ac_voltage", "AC voltage {component}"),
+    ("pv_ac_current", "AC current {component}"),
+    ("pv_ac_active_power", "Active power {component}"),
+    ("pv_ac_frequency", "AC frequency"),
+    ("pv_ac_power_factor", "Power factor"),
+    ("pv_energy_generated", "Generated energy"),
+    ("pv_temperature_inverter", "Inverter temperature"),
+    ("pv_limit_active_power", "Active power limit"),
+    ("pv_limit_export_power", "Export power limit"),
+    ("pv_status_operating", "Operating status"),
+    ("pv_status_derating", "Derating status"),
+    ("pv_status_fault", "Fault status"),
+    ("pv_dc_aggregate_voltage", "Total DC voltage"),
+    ("pv_dc_aggregate_current", "Total DC current"),
+    ("pv_dc_aggregate_power", "Total DC power"),
+    ("pv_ac_aggregate_voltage", "Total AC voltage"),
+    ("pv_ac_aggregate_current", "Total AC current"),
+    ("pv_ac_aggregate_active_power", "Total active power"),
+    ("storage_state_soc", "State of charge"),
+    ("storage_state_soh", "State of health"),
+    ("storage_pack_voltage", "Pack voltage"),
+    ("storage_pack_current", "Pack current"),
+    ("storage_pack_power", "Pack power"),
+    ("storage_energy_charged", "Charged energy"),
+    ("storage_energy_discharged", "Discharged energy"),
+    ("storage_capacity_charge", "Charged capacity"),
+    ("storage_capacity_discharge", "Discharged capacity"),
+    ("storage_temperature_pack", "Pack temperature"),
+    ("storage_temperature_cell", "Cell temperature {component}"),
+    ("storage_cell_voltage_minimum", "Minimum cell voltage {component}"),
+    ("storage_cell_voltage_maximum", "Maximum cell voltage {component}"),
+    ("storage_limit_charge_power", "Charge power limit {component}"),
+    ("storage_limit_discharge_power", "Discharge power limit {component}"),
+    ("storage_status_operating", "Operating status"),
+    ("storage_status_alarm", "Alarm status"),
+    ("storage_status_protection", "Protection status"),
+    ("storage_status_warning", "Warning status"),
+    ("infrastructure_ac_active_power", "Active power {component}"),
+    ("infrastructure_ac_apparent_power", "Apparent power {component}"),
+    ("infrastructure_ac_current", "AC current {component}"),
+    ("infrastructure_ac_frequency", "AC frequency"),
+    ("infrastructure_ac_power_factor", "Power factor"),
+    ("infrastructure_ac_reactive_power", "Reactive power {component}"),
+    ("infrastructure_ac_voltage", "AC voltage {component}"),
+    ("infrastructure_energy_export", "Exported energy"),
+    ("infrastructure_energy_import", "Imported energy"),
+    ("infrastructure_power_apparent", "Total apparent power"),
+    ("infrastructure_power_export_active", "Export active power"),
+    ("infrastructure_power_export_reactive", "Export reactive power"),
+    ("infrastructure_power_import_active", "Import active power"),
+    ("infrastructure_power_import_reactive", "Import reactive power"),
+    ("infrastructure_status_breaker", "Breaker status"),
+    ("infrastructure_status_connection", "Connection status"),
+    ("infrastructure_status_fault", "Fault status"),
+    ("infrastructure_status_readiness", "Readiness status"),
+    ("evse_ac_voltage", "AC voltage {component}"),
+    ("evse_ac_current", "AC current {component}"),
+    ("evse_ac_active_power", "Active power {component}"),
+    ("evse_ac_frequency", "AC frequency {component}"),
+    ("evse_energy_session", "Session energy"),
+    ("evse_energy_lifetime", "Lifetime energy"),
+    ("evse_limit_advertised_current", "Advertised current limit {component}"),
+    ("evse_limit_configured_current", "Configured current limit {component}"),
+    ("evse_limit_allocated_current", "Allocated current limit {component}"),
+    ("evse_limit_actual_current", "Actual current limit {component}"),
+    ("evse_status_connection", "Connection status {component}"),
+    ("evse_status_charging", "Charging status {component}"),
+    ("evse_status_readiness", "Readiness status {component}"),
+    ("evse_status_fault", "Fault status {component}"),
+)
+_ELEMENT_NAMES = dict(SEMANTIC_ELEMENT_FIELDS)
+
+
+def element_translation(element_id: str, component: str | None) -> tuple[str, dict[str, str]] | None:
+    """Return the translation key and placeholders of a named element."""
+    key = element_id.replace(".", "_")
+    name = _ELEMENT_NAMES.get(key)
+    if name is None:
+        return None
+    return key, {"component": component or ""} if "{component}" in name else {}
+
+
+def element_label(element_id: str, component: str | None) -> str:
+    """Return a plain name for an element that has no translation."""
+    words = element_id.replace(".", " ").replace("_", " ").capitalize()
+    return words if component is None else f"{words} {component}"

@@ -9,8 +9,23 @@ import pytest
 import sys
 import types
 
-from runtime_fixtures import attach_runtime, build_runtime
+from runtime_fixtures import attach_runtime
 from test_entity_translations import catalog_entity_name
+
+
+class _DeviceRegistry:
+    def __init__(self) -> None:
+        self.created: list[dict] = []
+
+    def async_get_or_create(self, **device):
+        self.created.append(device)
+        return types.SimpleNamespace(id=str(len(self.created)), **device)
+
+
+def _stub_device_registry(module) -> None:
+    if not hasattr(module, "async_get"):
+        registry = _DeviceRegistry()
+        module.async_get = lambda _hass: registry
 
 
 def _ensure_homeassistant_stubs() -> None:
@@ -93,6 +108,7 @@ def _ensure_homeassistant_stubs() -> None:
                 super().__init__(**kwargs)
 
         device_registry_module.DeviceInfo = _DeviceInfo
+    _stub_device_registry(device_registry_module)
 
     update_coordinator_module = sys.modules.setdefault(
         "homeassistant.helpers.update_coordinator",
@@ -741,16 +757,20 @@ def _pv_entity(
     availability: str = "AVAILABLE",
 ):
     from custom_components.helianthus import pv_m2m
-    from custom_components.helianthus.asset_device import bound_asset_device
+    from custom_components.helianthus.asset_device import pv_device
 
     descriptor = pv_m2m.PVM2MDescriptor(
         fact_id=fact_id,
         dimension=("scope", "total"),
+        resource_id="resource:inverter",
+        equipment_id="resource:inverter",
         unique_id=f"entry-1-pv-{fact_id.replace('.', '-')}",
     )
     fact = pv_m2m.PVM2MFact(
         fact_id=fact_id,
         dimension=("scope", "total"),
+        resource_id="resource:inverter",
+        semantic_key=(fact_id, "pv.dimension.inverter", "resource:inverter"),
         value=value,
         coefficient=str(value),
         scale=0,
@@ -778,8 +798,7 @@ def _pv_entity(
         entry_id="entry-1",
         asset_ref="pv-asset-01",
         descriptor=descriptor,
-        device=bound_asset_device(
-            build_runtime({"pv_m2m_coordinator": coordinator}).services, "entry-1", "pv-asset-01"),
+        device=pv_device("entry-1", "pv-asset-01", descriptor),
     )
 
 
@@ -796,7 +815,9 @@ def test_pv_m2m_power_sensor_uses_canonical_unit_class_and_stable_descriptor_id(
     assert entity._attr_native_unit_of_measurement == "W"
     assert entity._attr_state_class == "measurement"
     assert "pv-asset-01" not in entity._attr_unique_id
-    assert entity.device_info["model"] == "Canonical PV Asset"
+    assert entity.device_info == {
+        "identifiers": {("helianthus", "resource|entry-1|resource%3Ainverter")},
+        "manufacturer": "Helianthus", "model": "Inverter", "name": "Inverter resource:inverter"}
 
 
 def test_pv_m2m_energy_sensor_retains_exact_integer_and_total_increasing_metadata() -> None:
@@ -811,7 +832,7 @@ def test_pv_m2m_energy_sensor_retains_exact_integer_and_total_increasing_metadat
     assert entity._attr_state_class == "total_increasing"
 
 
-def test_pv_m2m_stale_remains_available_data_and_expired_has_no_value() -> None:
+def test_pv_m2m_stale_and_expired_readings_are_unavailable() -> None:
     stale = _pv_entity(
         fact_id="pv.ac.power.active",
         value=Decimal("7310"),
@@ -825,8 +846,8 @@ def test_pv_m2m_stale_remains_available_data_and_expired_has_no_value() -> None:
         freshness="EXPIRED",
         availability="UNAVAILABLE",
     )
-    assert stale.native_value == Decimal("7310")
-    assert stale.available is True
+    assert stale.native_value is None
+    assert stale.available is False
     assert stale.extra_state_attributes["freshness"] == "STALE"
     assert expired.native_value is None
     assert expired.available is False
@@ -844,7 +865,7 @@ def test_pv_m2m_entity_respects_coordinator_update_failure() -> None:
 
 def _evse_allocated_current_entity(connector: str):
     from custom_components.helianthus import evse_m2m
-    from custom_components.helianthus.asset_device import bound_asset_device
+    from custom_components.helianthus.asset_device import evse_device
 
     descriptor = evse_m2m.EVSEM2MDescriptor(
         fact_id="evse.limit.allocated_current",
@@ -877,38 +898,38 @@ def _evse_allocated_current_entity(connector: str):
         entry_id="entry-1",
         asset_ref="asset:evse-01",
         descriptor=descriptor,
-        device=bound_asset_device(
-            build_runtime({"evse_m2m_coordinator": coordinator}).services, "entry-1", "asset:evse-01"),
+        device=evse_device("entry-1", "asset:evse-01", descriptor),
     )
 
 
 def test_evse_allocated_current_name_identifies_its_connector_dimension() -> None:
     connector_a = _evse_allocated_current_entity("connector-a")
     connector_b = _evse_allocated_current_entity("connector-b")
-    assert connector_a._attr_name == "Allocated Current (Connector: connector-a)"
-    assert connector_b._attr_name == "Allocated Current (Connector: connector-b)"
+    assert connector_a._attr_translation_key == connector_b._attr_translation_key
+    assert connector_a._attr_translation_placeholders == {"component": "connector-a"}
+    assert connector_b._attr_translation_placeholders == {"component": "connector-b"}
     assert connector_a._attr_unique_id != connector_b._attr_unique_id
 
 
-def _storage_entity(*, fact_id: str, value: Decimal | str, unit: str):
+def _storage_entity(*, fact_id: str, value: Decimal | str, unit: str, freshness: str = "FRESH"):
     from custom_components.helianthus import storage_m2m
-    from custom_components.helianthus.asset_device import bound_asset_device
+    from custom_components.helianthus.asset_device import storage_device
 
     descriptor = storage_m2m.StorageM2MDescriptor(
         fact_id=fact_id,
-        dimension=("pack", "asset:storage-01"),
+        dimension=("pack", "resource:storage-pack"),
         unique_id=f"entry-1-storage-{fact_id.replace('.', '-')}",
     )
     fact = storage_m2m.StorageM2MFact(
         fact_id=fact_id,
-        dimension=("pack", "asset:storage-01"),
+        dimension=("pack", "resource:storage-pack"),
         value=value,
         coefficient=str(value) if isinstance(value, Decimal) else None,
         scale=0 if isinstance(value, Decimal) else None,
         unit=unit,
         quality="GOOD",
         availability="AVAILABLE",
-        freshness="FRESH",
+        freshness=freshness,
         freshness_policy="policy:gateway-storage-native-receipt",
         origin_ref="origin:storage-test",
     )
@@ -925,8 +946,7 @@ def _storage_entity(*, fact_id: str, value: Decimal | str, unit: str):
         entry_id="entry-1",
         asset_ref="asset:storage-01",
         descriptor=descriptor,
-        device=bound_asset_device(
-            build_runtime({"storage_m2m_coordinator": coordinator}).services, "entry-1", "asset:storage-01"),
+        device=storage_device("entry-1", "asset:storage-01", descriptor),
     )
 
 
@@ -949,6 +969,14 @@ def test_storage_sensor_metadata_preserves_measurement_and_counter_boundaries(
     assert entity._attr_native_unit_of_measurement == native_unit
     assert getattr(entity, "_attr_device_class", None) == device_class
     assert getattr(entity, "_attr_state_class", None) == state_class
+
+
+@pytest.mark.parametrize("freshness, value", [("FRESH", Decimal("75")), ("STALE", None), ("EXPIRED", None)])
+def test_only_a_fresh_storage_reading_is_available(freshness, value) -> None:
+    entity = _storage_entity(fact_id="storage.state.soc", value=Decimal("75"), unit="%", freshness=freshness)
+    assert entity.native_value == value
+    assert entity.available is (value is not None)
+    assert entity.extra_state_attributes["freshness"] == freshness
 
 
 def test_static_sensor_descriptor_inventory_and_order_are_stable() -> None:

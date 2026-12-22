@@ -73,7 +73,6 @@ class ServiceBoundaries:
     evse_m2m_coordinator: HelianthusEVSEM2MCoordinator | None
     evse_m2m_boundary: EVSEM2MBoundary | None
     evse_m2m_option_signature: tuple[object, ...]
-    semantic_asset_selection_signature: tuple[str, ...] | None
 
 
 @dataclass(slots=True)
@@ -85,8 +84,8 @@ class HelianthusRuntime:
     releases it. The semantic snapshot fields change once more after the
     platforms are set up:
     ``semantic_snapshot_attached`` becomes True when the snapshot coordinator
-    (None when no asset selection is configured) is attached, and a sensor
-    setup deferred until then is held in ``semantic_snapshot_sensors_setup``.
+    is attached, and a sensor setup deferred until then is held in
+    ``semantic_snapshot_sensors_setup``.
     API-owned source-selection payloads deliberately retain their existing shape.
     """
 

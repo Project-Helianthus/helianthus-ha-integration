@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- The integration finds every resource that the gateway promotes and creates
+  its device and sensors without an option. The Semantic Asset IDs option and
+  its preview are removed. PV and storage entities belong to the device of
+  their inverter or battery pack, and the equipment that contains a device is
+  its parent. PV, storage and shared semantic entities have new unique IDs and
+  device identifiers; the old registry entries are not migrated. Units shown
+  and statistics classes do not change. A stale PV or storage reading, or one
+  that the served graph withholds, makes its entity unavailable. A promoted
+  element without a valid first reading has an unavailable entity. An asset
+  that publishes during a read does not make the other assets unavailable. A
+  promoted element without its own mapping is shown in kWh, °C, %, bar, L/min
+  or rpm instead of the SI unit. Diagnostic, sparse and advanced semantic
+  sensors are created enabled and hidden. The actions
+  `helianthus.list_resources`, `helianthus.traverse`, `helianthus.get_lens` and
+  `helianthus.get_element_catalog` return the served graph, and the diagnostics
+  download contains its newest cut.
+
 - PV and storage sensors remain available through setup and refresh when a
   sibling reading is missing, malformed, or in the wrong wire unit. The
   affected sensor resumes reporting under the same entity ID when a valid

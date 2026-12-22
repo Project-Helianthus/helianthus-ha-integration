@@ -8,6 +8,7 @@ from types import MappingProxyType
 import pytest
 
 from custom_components.helianthus.semantic_migration_plan import build_migration_plan
+from custom_components.helianthus.semantic_snapshot import decode_record
 
 
 # Independent expectations from the public Z08 table, not the production rows.
@@ -42,7 +43,7 @@ def fixture(row=CANDIDATES[0]):
            "pack_version": "1.0.0" if family == "pv" else "1.1.0", "fact_id": fact,
            "dimensions": [{"id": family + ".dimension." + dim, "value": {
                "kind": "text", "text": value, "quantity": None, "boolean": None,
-               "symbol": None, "symbols": None, "time": None}}]}
+               "symbol": None, "symbols": None, "time": None, "records": None}}]}
     return {
         "entry_id": "entry-synthetic", "configured_asset": "asset:synthetic", "family": family,
         "persisted_descriptors": [{"fact_id": old_fact,
@@ -128,7 +129,7 @@ def test_explicit_configuration_is_binding(row, field):
 OMIT = [(REQUEST, f) for f in ("entry_id", "asset_ref", "key")]
 OMIT += [(KEY, f) for f in ("pack_id", "pack_version", "fact_id", "dimensions")]
 OMIT += [(DIM, f) for f in ("id", "value")]
-OMIT += [(DIM + ("value",), f) for f in ("kind", "text", "quantity", "boolean", "symbol", "symbols", "time")]
+OMIT += [(DIM + ("value",), f) for f in ("kind", "text", "quantity", "boolean", "symbol", "symbols", "time", "records")]
 OMIT += [(OLD, f) for f in ("fact_id", "dimension", "unique_id")]
 OMIT += [(OLD + ("dimension",), f) for f in ("kind", "value")]
 OMIT += [(REG, f) for f in ("entry_id", "asset_ref", "unique_id", "entity_id", "device_id",
@@ -258,6 +259,31 @@ def test_normalized_readonly_graphql_key_supported():
     assert result["proposed"][0]["key"]["dimensions"][0]["value"]["text"] == "phase:L1"
 
 
+def decoded_key(key):
+    """Decode a key as the gateway sends it: the query cannot select ``records``."""
+    wire = deepcopy(key)
+    for dimension in wire["dimensions"]:
+        del dimension["value"]["records"]
+    return decode_record("FactKey", wire)
+
+
+@pytest.mark.parametrize("row", CANDIDATES)
+def test_a_decoded_fact_key_is_accepted_as_request_and_as_reservation(row):
+    data = fixture(row)
+    decoded = decoded_key(data["requests"][0]["key"])
+    assert decoded["dimensions"][0]["value"]["records"] is None
+    data["requests"][0]["key"] = decoded
+    other = deepcopy(data["registry_inventory"][0])
+    other.update(unique_id="other-shared", entity_id="sensor.other", asset_ref="asset:other",
+                 semantic_key=decoded)
+    data["registry_inventory"].append(other)
+    result = build_migration_plan(**data)
+    assert result["rejected"] == []
+    assert result["proposed"][0]["key"]["fact_id"] == row[1]
+    other["asset_ref"] = "asset:synthetic"
+    assert reject(data)["rejected"] == [{"index": 0, "reason": "shared target collision"}]
+
+
 @pytest.mark.parametrize("axis", ["entry_id", "asset_ref"])
 def test_detached_nonmatching_registry_target_does_not_capture_pair(axis):
     data = fixture()
@@ -314,7 +340,7 @@ def test_inventory_retains_unrelated_multidimension_shared_reservations():
     other["semantic_key"] = deepcopy(data["requests"][0]["key"])
     dim = {"id": "dimension.synthetic", "value": {
         "kind": "boolean", "boolean": False, "text": None, "quantity": None,
-        "symbol": None, "symbols": None, "time": None}}
+        "symbol": None, "symbols": None, "time": None, "records": None}}
     other["semantic_key"]["dimensions"].append(dim)
     data["registry_inventory"].append(other)
     result = build_migration_plan(**data)
@@ -351,7 +377,7 @@ def reservation_fixture(kind="text", value="synthetic"):
     other["semantic_key"] = {
         "pack_id": "pack.synthetic", "pack_version": "1.0.0", "fact_id": "fact.synthetic",
         "dimensions": [{"id": "dimension.synthetic", "value": {
-            **dict.fromkeys(ARMS), "kind": kind, kind: deepcopy(value)}}],
+            **dict.fromkeys((*ARMS, "records")), "kind": kind, kind: deepcopy(value)}}],
     }
     data["registry_inventory"].append(other)
     return data, other
@@ -410,7 +436,7 @@ def test_malformed_unrelated_active_value_rejects_every_request(kind, value):
 
 
 @pytest.mark.parametrize("kind", ARMS)
-@pytest.mark.parametrize("arm", ARMS)
+@pytest.mark.parametrize("arm", (*ARMS, "records"))
 def test_null_active_or_nonnull_inactive_reservation_arm_rejects_every_request(kind, arm):
     value = next(value for candidate, value in VALID_VALUES if candidate == kind)
     data, other = reservation_fixture(kind, value)
@@ -422,7 +448,7 @@ def test_null_active_or_nonnull_inactive_reservation_arm_rejects_every_request(k
 @pytest.mark.parametrize("path,field", [
     ((), "pack_id"), ((), "pack_version"), ((), "fact_id"), ((), "dimensions"),
     (("dimensions", 0), "id"), (("dimensions", 0), "value"),
-    *(((("dimensions", 0, "value"), field)) for field in ("kind", *ARMS)),
+    *(((("dimensions", 0, "value"), field)) for field in ("kind", *ARMS, "records")),
 ])
 @pytest.mark.parametrize("mutation", ["missing", "type", "extra"])
 def test_malformed_unrelated_key_identity_rejects_every_request(path, field, mutation):

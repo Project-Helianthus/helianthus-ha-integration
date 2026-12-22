@@ -434,18 +434,6 @@
       "count": 2
     },
     {
-      "path": "custom_components/helianthus/options_flow.py",
-      "symbol": "HelianthusOptionsFlow.async_step_settings",
-      "rule": "C901",
-      "count": 13
-    },
-    {
-      "path": "custom_components/helianthus/options_flow.py",
-      "symbol": "HelianthusOptionsFlow.async_step_settings",
-      "rule": "PLR0915",
-      "count": 57
-    },
-    {
       "path": "custom_components/helianthus/pv_m2m.py",
       "symbol": "HelianthusPVM2MCoordinator.__init__",
       "rule": "E702",
@@ -501,12 +489,6 @@
     },
     {
       "path": "custom_components/helianthus/pv_m2m.py",
-      "symbol": "PVM2MDescriptor",
-      "rule": "E702",
-      "count": 2
-    },
-    {
-      "path": "custom_components/helianthus/pv_m2m.py",
       "symbol": "PVM2MError",
       "rule": "E701",
       "count": 1
@@ -540,12 +522,6 @@
       "symbol": "PVM2MTransportError",
       "rule": "E701",
       "count": 1
-    },
-    {
-      "path": "custom_components/helianthus/pv_m2m.py",
-      "symbol": "_candidate",
-      "rule": "C901",
-      "count": 14
     },
     {
       "path": "custom_components/helianthus/pv_m2m.py",
@@ -627,12 +603,6 @@
     },
     {
       "path": "custom_components/helianthus/pv_m2m.py",
-      "symbol": "_validate_descriptor_dimension",
-      "rule": "E701",
-      "count": 5
-    },
-    {
-      "path": "custom_components/helianthus/pv_m2m.py",
       "symbol": "_validate_endpoint",
       "rule": "E701",
       "count": 1
@@ -678,18 +648,6 @@
       "symbol": "async_setup_pv_m2m_boundary",
       "rule": "E702",
       "count": 2
-    },
-    {
-      "path": "custom_components/helianthus/pv_m2m.py",
-      "symbol": "build_pv_unique_id",
-      "rule": "E701",
-      "count": 1
-    },
-    {
-      "path": "custom_components/helianthus/pv_m2m.py",
-      "symbol": "load_pv_descriptor_store",
-      "rule": "C901",
-      "count": 12
     },
     {
       "path": "custom_components/helianthus/pv_m2m.py",
@@ -765,18 +723,6 @@
     },
     {
       "path": "custom_components/helianthus/semantic_snapshot.py",
-      "symbol": "_decode",
-      "rule": "C901",
-      "count": 28
-    },
-    {
-      "path": "custom_components/helianthus/semantic_snapshot.py",
-      "symbol": "_decode",
-      "rule": "PLR0915",
-      "count": 57
-    },
-    {
-      "path": "custom_components/helianthus/semantic_snapshot.py",
       "symbol": "_validate_asset",
       "rule": "C901",
       "count": 56
@@ -786,18 +732,6 @@
       "symbol": "_validate_asset",
       "rule": "PLR0915",
       "count": 123
-    },
-    {
-      "path": "custom_components/helianthus/semantic_snapshot_sensors.py",
-      "symbol": "SemanticSnapshotSensor._reading",
-      "rule": "C901",
-      "count": 16
-    },
-    {
-      "path": "custom_components/helianthus/semantic_snapshot_sensors.py",
-      "symbol": "setup_semantic_snapshot_sensors",
-      "rule": "C901",
-      "count": 16
     },
     {
       "path": "custom_components/helianthus/sensor.py",
@@ -1092,18 +1026,6 @@
       "symbol": "async_setup_storage_m2m_boundary",
       "rule": "E702",
       "count": 2
-    },
-    {
-      "path": "custom_components/helianthus/storage_m2m.py",
-      "symbol": "build_storage_unique_id",
-      "rule": "E701",
-      "count": 1
-    },
-    {
-      "path": "custom_components/helianthus/storage_m2m.py",
-      "symbol": "load_storage_descriptor_store",
-      "rule": "C901",
-      "count": 13
     },
     {
       "path": "custom_components/helianthus/storage_m2m.py",
@@ -1725,18 +1647,6 @@
     },
     {
       "path": "tests/test_pv_m2m.py",
-      "symbol": "test_descriptor_store_rejects_invalid_dimension_values",
-      "rule": "E701",
-      "count": 2
-    },
-    {
-      "path": "tests/test_pv_m2m.py",
-      "symbol": "test_descriptor_store_rejects_invalid_dimension_values",
-      "rule": "E702",
-      "count": 1
-    },
-    {
-      "path": "tests/test_pv_m2m.py",
       "symbol": "test_descriptor_store_rejects_non_scalar_schema_version",
       "rule": "E701",
       "count": 1
@@ -1745,12 +1655,6 @@
       "path": "tests/test_pv_m2m.py",
       "symbol": "test_descriptor_store_rejects_unknown_or_incompatible_identity",
       "rule": "E701",
-      "count": 1
-    },
-    {
-      "path": "tests/test_pv_m2m.py",
-      "symbol": "test_energy_wh_conversion_is_context_independent",
-      "rule": "E702",
       "count": 1
     },
     {
@@ -1774,12 +1678,6 @@
     {
       "path": "tests/test_pv_m2m.py",
       "symbol": "test_parser_rejects_contract_drift",
-      "rule": "E702",
-      "count": 1
-    },
-    {
-      "path": "tests/test_pv_m2m.py",
-      "symbol": "test_parser_rejects_crossed_energy_dimension_value",
       "rule": "E702",
       "count": 1
     },

@@ -928,7 +928,8 @@ def test_startup_v2_phase_b_rejects_mixed_urlopen_response_framing() -> None:
         result = smoke_profile.run_startup_spotcheck_v2(
             f"http://127.0.0.1:{server.server_port}/graphql",
             phase_b_target_seconds=0.01,
-            phase_b_absolute_timeout_seconds=3.0,
+            # Each sample starts a real process, which is slow on a loaded host.
+            phase_b_absolute_timeout_seconds=60.0,
             phase_b_interval_seconds=0.01,
         )
     finally:

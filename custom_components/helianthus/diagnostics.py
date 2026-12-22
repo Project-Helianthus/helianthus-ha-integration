@@ -1,8 +1,9 @@
 """Config-entry diagnostics download.
 
 One on-demand read of the gateway's bus observability and runtime status,
-together with each coordinator's last update state. The download polls
-nothing, creates no entity and triggers no reload. Bus message items,
+together with each coordinator's last update state and the newest semantic cut
+with the resource count of each served lens. The download polls nothing,
+creates no entity and triggers no reload. Bus message items,
 periodicity items and identification evidence are never requested.
 """
 
@@ -36,6 +37,9 @@ from .const import (
     CONF_STORAGE_M2M_CLIENT_KEY_FILE,
     CONF_STORAGE_M2M_ENDPOINT,
 )
+from .graph_read import GraphReadError, fetch_rooted_lens
+from .graph_read_services import refusal_code
+from .graphql import GraphQLClientError
 
 if TYPE_CHECKING:
     from .entry_runtime import HelianthusConfigEntry, HelianthusRuntime
@@ -267,6 +271,32 @@ async def _gateway_read(runtime: HelianthusRuntime) -> dict[str, Any]:
     return data
 
 
+async def _lens_resource_count(client: Any, data: Any, lens: str) -> int | dict[str, str]:
+    try:
+        result = await fetch_rooted_lens(client, data.catalog, lens, data.listing.cut_id)
+    except (GraphQLClientError, GraphReadError) as exc:
+        return {"error": refusal_code(exc)}
+    return len(result.resources)
+
+
+async def _semantic_graph(runtime: HelianthusRuntime) -> dict[str, Any]:
+    """The newest cut the entry read, and how many resources each served lens reaches in it."""
+    data = getattr(runtime.semantic_snapshot_coordinator, "data", None)
+    if data is None:
+        return {"error": "no cut"}
+    listing = data.listing
+    return {
+        "cut_id": listing.cut_id,
+        "completeness": listing.completeness,
+        "not_included": [{"asset_id": asset_id, "reason": reason} for asset_id, reason in listing.not_included],
+        "catalog": listing.catalog,
+        "lens_resources": {
+            lens: await _lens_resource_count(runtime.connection.client, data, lens)
+            for lens in data.catalog.lens_depths
+        },
+    }
+
+
 async def async_get_config_entry_diagnostics(
     hass: Any, entry: HelianthusConfigEntry
 ) -> dict[str, Any]:
@@ -275,14 +305,17 @@ async def async_get_config_entry_diagnostics(
     if runtime is None:
         coordinators: dict[str, dict[str, Any]] = {}
         gateway: dict[str, Any] = {"error": "entry not loaded"}
+        semantic_graph: dict[str, Any] = {"error": "entry not loaded"}
     else:
         coordinators = _coordinator_states(runtime)
         gateway = await _gateway_read(runtime)
+        semantic_graph = await _semantic_graph(runtime)
     return async_redact_data(
         {
             "entry": {"data": dict(entry.data), "options": dict(entry.options)},
             "coordinators": coordinators,
             "gateway": gateway,
+            "semantic_graph": semantic_graph,
         },
         TO_REDACT,
     )

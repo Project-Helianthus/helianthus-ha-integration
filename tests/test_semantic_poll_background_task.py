@@ -7,6 +7,7 @@ import asyncio
 import pytest
 
 from custom_components.helianthus import semantic_snapshot_coordinator as module
+from test_semantic_snapshot_coordinator import Client, unavailable
 
 
 class TaskTrackingHass:
@@ -30,19 +31,6 @@ class TaskTrackingHass:
         await asyncio.gather(*self.normal_tasks)
 
 
-class Client:
-    def __init__(self):
-        self.calls = 0
-
-    async def execute(self, query, variables):
-        self.calls += 1
-        return {"semantic_snapshot": {"assets": [{
-            "asset_id": "asset:synthetic", "snapshot": None, "evaluation": None,
-            "projection": None, "selections": [],
-            "unavailable_reason": "semantic.read.reason.asset_unknown",
-        }]}}
-
-
 def test_named_background_poll_does_not_block_normal_drain_and_starts_once(monkeypatch):
     async def exercise():
         timer_entered = asyncio.Event()
@@ -54,8 +42,8 @@ def test_named_background_poll_does_not_block_normal_drain_and_starts_once(monke
 
         monkeypatch.setattr(module.asyncio, "sleep", interval)
         ha = TaskTrackingHass()
-        client = Client()
-        coordinator = module.SemanticSnapshotCoordinator(ha, client, ("asset:synthetic",))
+        client = Client(unavailable("asset:synthetic"))
+        coordinator = module.SemanticSnapshotCoordinator(ha, client)
         try:
             await asyncio.gather(*(coordinator.async_start() for _ in range(3)))
             await timer_entered.wait()
@@ -65,7 +53,7 @@ def test_named_background_poll_does_not_block_normal_drain_and_starts_once(monke
             assert name == "helianthus semantic snapshot polling"
             assert poll is coordinator._poll_task
             assert poll not in ha.normal_tasks and not poll.done()
-            assert client.calls == 1
+            assert len(client.calls) == 1
             await ha.async_block_till_done()
             assert not poll.done() and not tick.is_set()
         finally:
@@ -100,8 +88,8 @@ def test_close_cancels_and_joins_poll_and_late_refresh_without_notification(monk
                 timer_finished.set()
 
         class LateClient(Client):
-            async def execute(self, query, variables):
-                if self.calls:
+            async def execute(self, query, variables=None):
+                if self.calls and not read_entered.is_set():
                     read_entered.set()
                     try:
                         await asyncio.Event().wait()
@@ -116,7 +104,7 @@ def test_close_cancels_and_joins_poll_and_late_refresh_without_notification(monk
 
         monkeypatch.setattr(module.asyncio, "sleep", interval)
         ha = TaskTrackingHass()
-        coordinator = module.SemanticSnapshotCoordinator(ha, LateClient(), ("asset:synthetic",))
+        coordinator = module.SemanticSnapshotCoordinator(ha, LateClient(unavailable("asset:synthetic")))
         seen = []
         coordinator.async_add_listener(lambda: seen.append(
             (coordinator.data, coordinator.last_update_success)))

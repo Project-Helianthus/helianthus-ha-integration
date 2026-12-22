@@ -9,13 +9,14 @@ from pathlib import Path
 
 import pytest
 
+from semantic_graph_fixtures import equipment_of
 from test_semantic_snapshot_client import value
 from test_semantic_snapshot_sensors import _legacy, readable, refresh, setup, shared
-from custom_components.helianthus.evse_m2m import build_evse_device_identifier
 from custom_components.helianthus.semantic_snapshot import normalize_semantic_snapshot
-from custom_components.helianthus.semantic_snapshot_sensors import (
-    DESCRIPTORS, semantic_device_identifier, semantic_unique_id,
+from custom_components.helianthus.resource_identity import (
+    resource_device_identifier, resource_entity_unique_id,
 )
+from custom_components.helianthus.semantic_snapshot_sensors import DESCRIPTORS
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "gateway_semantic_snapshot_evse.json"
@@ -87,7 +88,7 @@ def test_retired_interlock_facts_do_not_create_sensors(pack, version, dimension_
     assert not shared(entities)
 
 
-def test_recorded_read_yields_the_two_limit_sensors_on_an_ev_charger_device():
+def test_recorded_read_yields_the_two_limit_sensors_on_the_charging_equipment():
     record = recorded()
     asset_id = record["asset_id"]
     _, _, _, entities = setup([record])
@@ -100,19 +101,19 @@ def test_recorded_read_yields_the_two_limit_sensors_on_an_ev_charger_device():
     assert sensors[ALLOCATED].native_value == Decimal(12)
     for fact_id, sensor in sensors.items():
         assert sensor.available
-        assert sensor._attr_unique_id == semantic_unique_id(
-            "entry-1", asset_id, _fact(record, fact_id)["key"])
+        dimensions = _fact(record, fact_id)["key"]["dimensions"]
+        assert sensor._attr_unique_id == resource_entity_unique_id(
+            "entry-1", dimensions[0]["value"]["text"], fact_id, dimensions)
         assert sensor._attr_native_unit_of_measurement == "A"
         assert sensor._attr_device_class == "current"
-        assert sensor.device_info["model"] == "EV charger"
         assert sensor.device_info["identifiers"] == {
-            semantic_device_identifier("entry-1", asset_id)}
+            resource_device_identifier("entry-1", equipment_of(asset_id))}
         assert not hasattr(sensor, "async_set_native_value")
     assert sensors[CONFIGURED]._attr_state_class == "measurement"
     assert sensors[ALLOCATED]._attr_state_class is None
 
 
-def test_bound_evse_consumer_keeps_its_facts_and_owns_the_asset_device():
+def test_bound_evse_consumer_keeps_its_facts_and_adds_no_duplicate():
     record = with_fact(recorded(), "evse.status.charging", "evse.dimension.connector",
                        "connector-a", symbol("evse.status.charging", "charging"))
     asset_id = record["asset_id"]
@@ -123,7 +124,8 @@ def test_bound_evse_consumer_keeps_its_facts_and_owns_the_asset_device():
     sensor, = shared(entities)
     assert sensor.descriptor.fact_id == "evse.status.charging"
     assert sensor.available and sensor.native_value == "charging"
-    assert sensor.device_info["identifiers"] == {build_evse_device_identifier("entry-1", asset_id)}
+    assert sensor.device_info["identifiers"] == {
+        resource_device_identifier("entry-1", equipment_of(asset_id))}
     _, _, _, entities = setup([record], {"evse_m2m_coordinator": _legacy("asset:other")})
     assert len(shared(entities)) == 3
 
@@ -143,9 +145,12 @@ def test_every_evse_status_field_has_its_pack_symbols():
 
 
 def test_evse_energy_counters_are_totals_never_increasing():
-    energy = {d.fact_id: d.state_class for d in DESCRIPTORS
-              if d.pack_id == EVSE_PACK and d.unit == "unit.kilowatt_hour"}
-    assert energy == {"evse.energy.session": "total", "evse.energy.lifetime": "total"}
+    energy = {d.fact_id: (d.unit, d.display_unit, d.state_class) for d in DESCRIPTORS
+              if d.pack_id == EVSE_PACK and d.fact_id.startswith("evse.energy.")}
+    assert energy == {
+        "evse.energy.session": ("unit.joule", "kWh", "total"),
+        "evse.energy.lifetime": ("unit.joule", "kWh", "total"),
+    }
 
 
 @pytest.mark.parametrize("fact_id,dimension_id,token", STATUS_ROWS,

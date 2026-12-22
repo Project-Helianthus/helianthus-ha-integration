@@ -252,3 +252,26 @@ def test_a_transport_error_fails_the_update_without_a_reload() -> None:
         asyncio.run(coordinator._async_update_data())
     assert reloads == []
     assert coordinator._client.calls == [query]
+
+
+def test_the_recorded_response_agrees_with_the_recorded_schema() -> None:
+    """The two recordings of one gateway schema: every type of the response, field by field.
+
+    A field, an argument or a type that changes in only one recording fails.
+    """
+    def name(ref: dict) -> str:
+        if ref["kind"] == "NON_NULL":
+            return name(ref["ofType"]) + "!"
+        return f"[{name(ref['ofType'])}]" if ref["kind"] == "LIST" else ref["name"]
+
+    recorded = json.loads((FIXTURE.parent / "gateway_graphql_schema.json").read_text(encoding="utf-8"))["types"]
+    served = [row for row in _fixture()["response"]["__schema"]["types"] if not row["name"].startswith("__")]
+    assert {"query", "semantic_graph_entry_input"} <= {row["name"] for row in served}
+    for row in served:
+        expected = recorded[row["name"]]
+        fields = {field["name"]: (name(field["type"]), {arg["name"]: name(arg["type"]) for arg in field["args"]})
+                  for field in row["fields"] or []}
+        inputs = {field["name"]: name(field["type"]) for field in row["inputFields"] or []}
+        assert fields == {key: (field["type"], field.get("args", {}))
+                          for key, field in expected.get("fields", {}).items()}, row["name"]
+        assert inputs == expected.get("input_fields", {}), row["name"]

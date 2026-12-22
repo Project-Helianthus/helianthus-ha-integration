@@ -1,0 +1,240 @@
+# Semantic graph consumer
+
+The integration finds every promoted resource by itself. It reads the
+gateway's resource graph, creates one Home Assistant device per equipment
+resource, and creates one sensor per promoted element that a lens carries. No option selects
+assets. The typed detail read is described in the
+[semantic snapshot consumer](semantic-snapshot-consumer.md). The API contract
+is in the [Helianthus docs](https://github.com/Project-Helianthus/helianthus-docs/tree/main/api).
+
+## Reads of one update
+
+| Read | GraphQL root | Use |
+| --- | --- | --- |
+| Resource listing | `semantic_resources` | Every page of one cut. Gives the resources, the member assets and the assets the cut does not include, each with its reason. |
+| Element catalog | `semantic_element_catalog` | Read again only when the listing names another catalog digest. Gives the elements, resource kinds and lenses. |
+| Equipment composition | `semantic_lens` with `lens.equipment_composition` | Gives the devices and the parent of each device. |
+| Other lenses | `semantic_lens`, once for each lens of the catalog | Together with the composition, gives the facts that a lens admits. A lens carries only the facts of its own planes. |
+| Asset detail | `semantic_snapshot` | The facts of the member assets, at most 32 assets in one request. |
+
+The listing, the catalog and the lenses of one read must name the same cut and
+the same catalog digest. If they do not match, the update fails: the previous
+state stays, and the entities are unavailable until the next successful update.
+
+The detail of an asset must have the snapshot ID that the listing gives for
+that asset. An asset that publishes during the read has another snapshot ID.
+This does not fail the update:
+
+- All other assets are admitted normally.
+- For the assets that advanced, the integration repeats the listing, the lenses
+  and the detail once in the same update.
+- An asset that advances again, or whose second read fails, keeps the last cut
+  admitted for it, with the readings and times of that cut, until the next
+  update. The detail and the lens facts of an asset always come from one cut.
+- A kept reading becomes unavailable when it is older than its own retention,
+  `retain_for_ns`. Its age is its age in the kept cut plus the time since that
+  cut was read.
+- An asset that has no earlier cut, as on the first setup, is left out. The
+  other assets load, and this asset gets its entities when it settles.
+
+A resource that appears in a later cut gets its entities at that update,
+without an option change and without a reload.
+
+The decoders are strict. An unknown member, a wrong type, a duplicate ID or a
+broken reference fails the document with an error that names the member. This
+includes the members that the integration does not use. A lens that repeats a
+fact, or that carries a fact without its subject resource, also fails. One malformed reading is
+the exception; see [Admission](#admission). A lens
+result without resources is valid. When the recorded schema omits one of the
+four roots, the consumer is unsupported for this connection. It logs one
+warning and stops polling.
+
+An asset that the cut does not include has unavailable entities. Their
+`unavailable_reason` attribute gives the reason from the listing or from the
+detail read.
+
+## Devices
+
+One equipment resource is one device. The device identifier contains the config
+entry ID and the resource ID. The model comes from the resource kind.
+
+- A component, such as a phase, has no device. Its entities belong to the
+  device of its equipment, and their names contain the slot of the component.
+- `via_device` is the equipment that contains this equipment in the
+  equipment-composition lens. Only a qualified, coherent `contains` relation
+  counts. Equipment without exactly one such parent has no `via_device`.
+- When a later update gives a device a parent or another parent, the device
+  registry gets the new parent and the existing entities report it, without a
+  reload.
+- Equipment without a reading is still registered, so that its children can
+  refer to it.
+- A component whose equipment is not in the lens result gets no entity.
+
+The PV and storage M2M entities use the same device identifiers. When the graph
+serves the element of such an entity, the entity belongs to the device that the
+equipment composition gives. An entity that Home Assistant added earlier moves
+to that device in the entity registry. The EVSE M2M
+reply contains no graph resource, so the EVSE M2M entities keep the device of
+their configured asset.
+
+## Entity identity
+
+The unique ID contains, in this order: the config entry ID, the resource ID,
+the element ID, and each qualifier ID with its typed value. The qualifiers are
+sorted by ID. Each part is percent-escaped, and the parts are joined with `|`.
+
+The pack version, the observing asset, the source, the value and the display
+name are not part of the identity. Two sources that report the same element of
+the same resource share one entity. A new pack version keeps the entity. A
+replaced resource has a new resource ID and gets new entities.
+
+The PV and storage M2M consumers use the same identity, so an element has one
+entity even when both paths find it. When the M2M consumer has a descriptor of
+the element, that consumer decides the value, the unit, the device class and
+the state class. Otherwise the graph decides them. The graph decides the
+admission and the device in both cases; see [Admission](#admission). If the graph created the
+entity first, the entity changes to the M2M reading when the descriptor
+appears. The order of discovery and a restart do not change the result.
+
+The integration does not change old registry entries. An entity that an earlier
+release created under another unique ID stays in the registry as unavailable
+until it is removed or migrated outside the integration.
+
+## Units and classes
+
+The wire uses SI units. The element catalog gives the kind, unit, bounds and
+symbols of an element when it publishes field declarations. Otherwise the
+integration uses its static row of the element. When there is no static row
+either, the catalog entry gives the kind and the symbols, and the first reading
+gives the unit. `ha_class_map.py` contains only the display unit, device class
+and state class of Home Assistant.
+
+A promoted element without a row in that table still gets a sensor, without a
+device class or state class. Its wire unit decides the display unit, so a new
+element with a unit of this table is converted too. A unit that is not in this
+table is shown as it is on the wire.
+
+| Wire | Display | Conversion |
+| --- | --- | --- |
+| Joule | kWh, or Wh for the PV M2M energy sensor | Divide by 3,600,000 or by 3,600 |
+| Kelvin, for a temperature | °C | Subtract 273.15 |
+| Kelvin, for a temperature difference | °C | None |
+| Ratio | %, or no unit for a power factor with a row in the table | Multiply by 100, or none for that power factor |
+| Pascal | bar | Divide by 100,000 |
+| Cubic metre per second | L/min | Multiply by 60,000 |
+| Reciprocal second | rpm | Multiply by 60 |
+| Ampere, volt, watt, hertz, ampere-hour | The same unit | None |
+
+The catalog gives kelvin for temperatures and for temperature differences. An
+element is a difference when its ID ends in `_step`, `_offset`, `_delta`,
+`_deadband` or `_amount`.
+
+### Visibility
+
+Every shared sensor is created enabled. The integration never disables one. It
+creates these sensors hidden:
+
+- Diagnostic: the catalog puts the element on the diagnostic plane.
+- Advanced: the element has no row in `ha_class_map.py`.
+- Sparse: the element has no admitted reading when its sensor is created.
+
+All other shared sensors are visible. Home Assistant uses this default only
+when it registers the entity, so a later change by a person stays. The PV,
+storage and EVSE M2M entities are visible.
+
+### Declared losses
+
+- A conversion result with no finite decimal form is rounded to 12 decimal
+  places, half to even. All other results are exact.
+- A time value is shown in microseconds. The wire value has nanoseconds.
+- A list of symbols is shown as one text, joined with commas.
+- A boolean value is shown as `true` or `false` in a sensor.
+- A value of kind `records` has no entity. The typed detail read cannot select
+  its members.
+- Conflicting candidates are not shown. The entity is unavailable.
+- Energy counters use the state class `total`, because the contract does not
+  guarantee that a counter continues after a reset. The PV M2M energy sensor
+  keeps `total_increasing` and Wh, as before.
+
+## Admission
+
+A shared entity shows a value only when a lens of the cut carries the fact
+fresh, available and without conflict. The detail read alone never admits a
+value. In the detail read, the fact must have one candidate and no conflict,
+and the candidate is qualified, promoted, valid, fresh and available. Its
+source binding must be current. A shared entity takes its value only from the
+home asset that the listing gives for its resource. When that source loses its
+value, the entity becomes unavailable. It does not show the value of another
+source. A stale PV or storage M2M reading also makes its entity unavailable.
+
+An element gets its entity when a lens carries it and a source promotes it. A
+first reading that is stale, conflicting or malformed gives an unavailable
+entity, not a missing one. An element whose unit is not in the catalog or in a
+static row waits for the first reading that names the unit.
+
+A PV or storage M2M entity is also unavailable when a lens of the newest cut
+carries its fact and the rules above refuse the reading, or when the cut does
+not include the asset. When the graph read fails, or when no lens carries the
+fact, the graph decides nothing and the M2M reading alone counts.
+
+One invalid reading makes only its own entity unavailable. This includes a
+reading with a missing or malformed member. The log names the element and the
+reason once, and the entity recovers with the next valid reading. An element
+whose first reading has a malformed quality gets its entity later, because the
+quality tells whether the element is promoted. A malformed
+candidate ID, key or revision still fails the document, because the reading
+cannot be joined to its fact.
+
+## Actions
+
+Four actions return the served graph records. They write nothing and return a
+response only. Each one needs `config_entry_id`.
+
+| Action | Required fields | Optional fields |
+| --- | --- | --- |
+| `helianthus.list_resources` | – | `kind`, `plane`, `cut_id`, `page_token` |
+| `helianthus.traverse` | `entry`, `direction`, `depth` | `lens`, `planes`, `definitions`, `cut_id`, `page_token` |
+| `helianthus.get_lens` | `lens`, `entry`, `direction`, `depth` | `cut_id`, `page_token` |
+| `helianthus.get_element_catalog` | – | – |
+
+Each call reads one page. To read the next page, give the `cut_id` and the page
+token of the reply. This example reads the equipment composition:
+
+```yaml
+action: helianthus.get_lens
+data:
+  config_entry_id: "0123456789abcdef"
+  lens: lens.equipment_composition
+  entry:
+    kind: lens_roots
+  direction: both
+  depth: 8
+response_variable: composition
+```
+
+The response is the served record without a change. A refused read returns
+`{"error": {"code": "..."}}` instead:
+
+| Code | Meaning |
+| --- | --- |
+| A gateway code | The gateway refused the read with this code. |
+| `INVALID_REPLY` | The reply did not pass the strict decoder. |
+| `UNAVAILABLE` | The gateway did not answer, or gave no code. |
+
+An entry that is not loaded raises a validation error.
+
+## Diagnostics download
+
+The `semantic_graph` section contains the newest cut ID, its completeness, the
+assets that it does not include with their reasons, the catalog digest, and the
+number of resources that each served lens reaches in that cut. A lens read that
+fails shows its error code. An entry without a cut shows `no cut`.
+
+## Current limits
+
+- Thermal and EVSE resources get entities when the gateway serves their graph.
+- Climate, hot water, schedules and the other eBUS entities keep their existing
+  readers and writes. The graph has no public link from a native eBUS zone or
+  circuit to a resource, and the gateway executes no semantic operation.
+- The behavior with a physical installation is Unknown. The tests use recorded
+  replies of the gateway and synthetic data.

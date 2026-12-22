@@ -14,11 +14,20 @@ import test_pv_m2m as _pv_stubs
 from custom_components.helianthus import evse_m2m, pv_m2m, storage_m2m
 
 
+def _family_case(family, old_id, dimension):
+    """Return the PV-only subject and source key, and the new fact's dimension and unit."""
+    return {
+        "pv": (("inverter-1",), ((old_id, "pv.dimension.inverter", "inverter-1"),), dimension, "Hz"),
+        "storage": ((), (), dimension, "V"),
+        "evse": ((), (), ("connector", "connector-test"), "A"),
+    }[family]
+
+
 @pytest.mark.parametrize(
     ("module", "prefix", "family", "old_id", "new_id", "dimension", "unit"),
     [
         (pv_m2m, "PV", "pv", "pv.ac.power.active", "pv.ac.frequency", ("scope", "total"), "W"),
-        (storage_m2m, "Storage", "storage", "storage.state.soc", "storage.pack.voltage", ("pack", "asset:storage-test"), "%"),
+        (storage_m2m, "Storage", "storage", "storage.state.soc", "storage.pack.voltage", ("pack", "resource:storage-pack"), "%"),
         (evse_m2m, "EVSE", "evse", "evse.limit.configured_current", "evse.limit.allocated_current", ("evse", "evse-test"), "A"),
     ],
     ids=["pv", "storage", "evse"],
@@ -34,16 +43,11 @@ def test_persistence_failure_blocks_publication_then_retry_preserves_identity(
         transport_error = getattr(module, f"{prefix}M2MTransportError")
         build_id = getattr(module, f"build_{family}_unique_id")
         asset = f"asset:{family}-test"
+        subject, source_key, new_dimension, new_unit = _family_case(family, old_id, dimension)
         old_fact = fact_type(
-            old_id, dimension, Decimal("10"), "10", 0, unit, "GOOD",
+            old_id, dimension, *subject, *source_key, Decimal("10"), "10", 0, unit, "GOOD",
             "AVAILABLE", "FRESH", "policy:synthetic", "origin:synthetic-old",
         )
-        if family == "evse":
-            new_dimension, new_unit = ("connector", "connector-test"), "A"
-        elif family == "storage":
-            new_dimension, new_unit = dimension, "V"
-        else:
-            new_dimension, new_unit = dimension, "Hz"
         new_fact = replace(
             old_fact, fact_id=new_id, dimension=new_dimension, unit=new_unit,
             value=Decimal("20"), coefficient="20", origin_ref="origin:synthetic-new",
@@ -51,7 +55,7 @@ def test_persistence_failure_blocks_publication_then_retry_preserves_identity(
         changed_old = replace(old_fact, value=Decimal("11"), coefficient="11")
         value_only = replace(new_fact, value=Decimal("21"), coefficient="21")
         digest = "sha256:" + hashlib.sha256(b"synthetic-publication-order").hexdigest()
-        baseline = snapshot_type(asset, "snapshot:old", ("1",) * 5, digest, (old_fact,))
+        baseline = snapshot_type(asset, "snapshot:old", ("1",) * 5, digest, (old_fact,), *subject)
         proposed = replace(
             baseline, snapshot_id="snapshot:new", revisions=("2",) * 5,
             facts=(changed_old, new_fact),
@@ -60,9 +64,11 @@ def test_persistence_failure_blocks_publication_then_retry_preserves_identity(
             proposed, snapshot_id="snapshot:values", revisions=("3",) * 5,
             facts=(changed_old, value_only),
         )
-        old_descriptor = descriptor_type(old_id, dimension, f"entry-test-{family}-retained")
+        old_descriptor = descriptor_type(old_id, dimension, *subject * 2, f"entry-test-{family}-retained")
+        identity = {"pv": (new_fact,), "storage": (new_id, new_dimension),
+                    "evse": (asset, new_id, new_dimension)}[family]
         new_descriptor = descriptor_type(
-            new_id, new_dimension, build_id("entry-test", asset, new_id, new_dimension)
+            new_id, new_dimension, *subject * 2, build_id("entry-test", *identity)
         )
         expected_descriptors = (old_descriptor, new_descriptor)
         expected_old_facts = {old_fact.key: deepcopy(old_fact)}

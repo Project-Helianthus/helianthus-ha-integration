@@ -3,37 +3,76 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, field
 import logging
+from time import monotonic
+from typing import Any
 
 from .const import DEFAULT_SCAN_INTERVAL
 from .coordinator_availability import recorded_paths_absent
-from .semantic_snapshot import fetch_semantic_snapshot
+from .graph_read import (
+    CatalogMetadata, FactIdentity, GraphReadError, LensResult, ResourcePage, fetch_catalog, fetch_resources, fetch_rooted_lens,
+)
+from .resource_identity import element_key
+from .semantic_snapshot import MAX_ASSET_IDS, fetch_semantic_snapshot
 
-CONF_SEMANTIC_ASSET_IDS = "semantic_asset_ids"
+COMPOSITION_LENS = "lens.equipment_composition"
+_ROOTS = ("semantic_resources", "semantic_lens", "semantic_element_catalog", "semantic_snapshot")
 _LOGGER = logging.getLogger(__name__)
 
 
-def semantic_asset_ids(entry: object) -> tuple[str, ...]:
-    """Validate consumer-known opaque IDs without interpreting their contents."""
-    raw = entry.options.get(
-        CONF_SEMANTIC_ASSET_IDS, entry.data.get(CONF_SEMANTIC_ASSET_IDS, [])
-    )
-    error = "semantic snapshot: invalid configured asset selection"
-    if not isinstance(raw, list) or len(raw) > 32:
-        raise ValueError(error)
-    for item in raw:
-        if not isinstance(item, str):
-            raise ValueError(error)
-        try:
-            size = len(item.encode("utf-8"))
-        except UnicodeError:
-            raise ValueError(error) from None
-        if not 1 <= size <= 256:
-            raise ValueError(error)
-    if len(set(raw)) != len(raw):
-        raise ValueError(error)
-    return tuple(raw)
+@dataclass(frozen=True)
+class SemanticRead:
+    """One whole read: the newest cut, its catalog and the detail of the assets.
+
+    An asset that published during the read has the detail and the lens facts
+    of another cut than its siblings, but always both of the same cut.
+
+    ``readable`` holds the observing asset and the element key of every fact
+    that a lens of the cut carries fresh, available and without conflict.
+    ``carried`` holds every fact that a lens of the cut carries, in any state.
+    """
+
+    listing: ResourcePage
+    composition: LensResult
+    catalog: CatalogMetadata
+    assets: tuple[Mapping[str, Any], ...]
+    readable: frozenset[tuple[str, str]]
+    carried: frozenset[tuple[str, str]]
+    # Asset ID -> monotonic seconds at which the detail of its cut was requested.
+    read_at: Mapping[str, float] = field(default_factory=dict)
+    # The assets that did not settle and keep the cut of an earlier update.
+    kept: frozenset[str] = frozenset()
+
+    def outlived(self, asset: Mapping[str, Any], candidate: Mapping[str, Any]) -> bool:
+        """Return whether a reading of a kept cut is older than its own retention."""
+        if asset["asset_id"] not in self.kept:
+            return False
+        received = candidate["times"]["receipt_monotonic"]
+        evaluated = asset["evaluation"]["context"]["evaluate_monotonic"]
+        age = (monotonic() - self.read_at[asset["asset_id"]]) * 1_000_000_000
+        if received["clock_epoch_id"] == evaluated["clock_epoch_id"]:
+            age += int(evaluated["nanoseconds"]) - int(received["nanoseconds"])
+        return age > int(candidate["freshness_policy"]["retain_for_ns"])
+
+
+@dataclass(frozen=True)
+class _CutRead:
+    """The documents of one cut, with the detail of the assets that are still at it."""
+
+    listing: ResourcePage
+    composition: LensResult
+    catalog: CatalogMetadata
+    facts: tuple[FactIdentity, ...]
+    assets: Mapping[str, Mapping[str, Any]]
+    advanced: tuple[str, ...]
+    read_at: float
+
+    def lens_facts(self) -> set[tuple[str, str, bool]]:
+        """Return the lens facts of the assets whose detail has the same cut."""
+        return {(fact.asset_id, element_key(fact.element_id, fact.dimensions), fact.readable)
+                for fact in self.facts if fact.asset_id in self.assets}
 
 
 class SemanticSnapshotCoordinator:
@@ -43,17 +82,19 @@ class SemanticSnapshotCoordinator:
         self,
         hass: object,
         client: object,
-        asset_ids: tuple[str, ...],
         scan_interval: int = DEFAULT_SCAN_INTERVAL,
         capabilities: object = None,
     ) -> None:
         self.hass = hass
         self.client = client
-        self.asset_ids = asset_ids
         self.update_interval = max(1, int(scan_interval))
         self._capabilities = capabilities
         self._absence_warned = False
-        self.data = None
+        self.data: SemanticRead | None = None
+        # The shared sensors that discovery created, by unique ID.
+        self.sensors: Mapping[str, Any] = {}
+        # The elements with a malformed reading in the last applied read.
+        self._withheld: frozenset[str] = frozenset()
         self.last_update_success = False
         self.last_exception = None
         self.supported: bool | None = None
@@ -83,7 +124,7 @@ class SemanticSnapshotCoordinator:
     async def _refresh(self) -> None:
         if self._closed:
             return
-        if recorded_paths_absent(self, "semantic snapshot", ("semantic_snapshot",)):
+        if recorded_paths_absent(self, "semantic snapshot", _ROOTS):
             self.supported = False
             self.last_update_success = False
             self.last_exception = None
@@ -95,7 +136,7 @@ class SemanticSnapshotCoordinator:
     async def _read_snapshot(self) -> bool:
         """Apply one read. Return false when the consumer closed during the read."""
         try:
-            value = await fetch_semantic_snapshot(self.client, self.asset_ids)
+            value = await self._read_cut()
         except Exception as exc:
             if self._closed:
                 return False
@@ -110,6 +151,73 @@ class SemanticSnapshotCoordinator:
         self.last_update_success = True
         self.last_exception = None
         return True
+
+    async def _read_cut(self) -> SemanticRead:
+        """Read one cut, and once more for the assets that published during the read."""
+        withheld: dict[str, str] = {}
+        first = newest = await self._read_documents(None if self.data is None else self.data.catalog, withheld)
+        unsettled = first.advanced
+        if unsettled:
+            try:
+                newest = await self._read_documents(first.catalog, withheld, unsettled)
+                unsettled = newest.advanced
+            except Exception as exc:
+                # The settled assets stay admitted; the next poll reads the others again.
+                _LOGGER.debug("Semantic read of the advanced assets failed (%s)", type(exc).__name__)
+        self._report_withheld(withheld)
+        return self._joined(first, newest, unsettled)
+
+    async def _read_documents(
+        self, catalog: CatalogMetadata | None, withheld: dict[str, str], wanted: Collection[str] | None = None,
+    ) -> _CutRead:
+        """Read the listing, then every other document for the wanted assets of its cut."""
+        listing = await fetch_resources(self.client)
+        if catalog is None or catalog.digest != listing.catalog:
+            catalog = await fetch_catalog(self.client)
+        # A lens carries only the facts of its own planes, so every declared lens is read.
+        lenses = [await fetch_rooted_lens(self.client, catalog, lens, listing.cut_id, withheld)
+                  for lens in dict.fromkeys((COMPOSITION_LENS, *catalog.lens_depths))]
+        if (catalog.digest != listing.catalog
+                or {(lens.catalog, lens.cut.cut_id) for lens in lenses} != {(listing.catalog, listing.cut_id)}):
+            raise GraphReadError("semantic read: documents come from different cuts")
+        listed = dict(listing.members)
+        members = [asset_id for asset_id in listed if wanted is None or asset_id in wanted]
+        read_at = monotonic()
+        assets: dict[str, Mapping[str, Any]] = {}
+        for start in range(0, len(members), MAX_ASSET_IDS):
+            view = await fetch_semantic_snapshot(self.client, members[start:start + MAX_ASSET_IDS], withheld)
+            assets.update((asset["asset_id"], asset) for asset in view["assets"])
+        advanced = tuple(asset_id for asset_id, asset in assets.items() if asset["snapshot"] is not None
+                         and asset["snapshot"]["snapshot_id"] != listed[asset_id])
+        for asset_id in advanced:
+            del assets[asset_id]
+        return _CutRead(listing, lenses[0], catalog, tuple(fact for lens in lenses for fact in lens.facts),
+                        assets, advanced, read_at)
+
+    def _joined(self, first: _CutRead, newest: _CutRead, unsettled: tuple[str, ...]) -> SemanticRead:
+        """Join the settled assets with the last admitted cut of each unsettled one."""
+        assets = {**first.assets, **newest.assets}
+        read_at = {**dict.fromkeys(first.assets, first.read_at), **dict.fromkeys(newest.assets, newest.read_at)}
+        facts = first.lens_facts() | newest.lens_facts()
+        readable = {(asset_id, element) for asset_id, element, admitted in facts if admitted}
+        carried = {(asset_id, element) for asset_id, element, _ in facts}
+        kept: frozenset[str] = frozenset()
+        previous = self.data
+        if previous is not None and unsettled:
+            last = {asset["asset_id"]: asset for asset in previous.assets if asset["asset_id"] in unsettled}
+            kept = frozenset(last)
+            assets.update(last)
+            read_at.update((asset_id, previous.read_at[asset_id]) for asset_id in last)
+            readable |= {fact for fact in previous.readable if fact[0] in kept}
+            carried |= {fact for fact in previous.carried if fact[0] in kept}
+        return SemanticRead(newest.listing, newest.composition, newest.catalog, tuple(assets.values()),
+                            readable=frozenset(readable), carried=frozenset(carried), read_at=read_at, kept=kept)
+
+    def _report_withheld(self, withheld: Mapping[str, str]) -> None:
+        """Log each element once, when its reading becomes malformed."""
+        for element_id in withheld.keys() - self._withheld:
+            _LOGGER.warning("Semantic reading unavailable for %s: %s", element_id, withheld[element_id])
+        self._withheld = frozenset(withheld)
 
     def _report_refresh(self) -> None:
         state = (self.supported, self.last_update_success)
@@ -173,24 +281,11 @@ class SemanticSnapshotCoordinator:
 
 async def async_setup_semantic_snapshot(
     hass: object,
-    entry: object,
     client: object,
     scan_interval: int = DEFAULT_SCAN_INTERVAL,
     capabilities: object = None,
 ):
-    """Create no consumer or task when the optional selection is absent/invalid."""
-    try:
-        ids = semantic_asset_ids(entry)
-    except ValueError:
-        _LOGGER.warning(
-            "Semantic snapshot: invalid configured asset selection for entry %s",
-            entry.entry_id,
-        )
-        return None
-    if not ids:
-        return None
-    coordinator = SemanticSnapshotCoordinator(
-        hass, client, ids, scan_interval, capabilities
-    )
+    """Start the entry's one discovery consumer."""
+    coordinator = SemanticSnapshotCoordinator(hass, client, scan_interval, capabilities)
     await coordinator.async_start()
     return coordinator

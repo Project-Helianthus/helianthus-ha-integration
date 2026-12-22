@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import EntityCategory, PERCENTAGE, UnitOfTemperature
 
-from .asset_device import AssetDevice, bound_asset_device
+from .asset_device import evse_device, pv_device, storage_device
 from .device_ids import (
     build_bus_device_key,
     bus_identifier,
@@ -45,7 +45,7 @@ from .sensor_values import (
 )
 
 if TYPE_CHECKING:
-    from .entry_runtime import HelianthusConfigEntry
+    from .entry_runtime import HelianthusConfigEntry, HelianthusRuntime
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -74,7 +74,8 @@ async def async_setup_entry(
     manufacturer = data.identities.regulator_manufacturer or "Helianthus"
 
     sensors: list[SensorEntity] = []
-    sensors.extend(setup_semantic_snapshot_sensors(data, entry_id, async_add_entities))
+    m2m_entities: dict[str, SensorEntity] = {}
+    sensors.extend(setup_semantic_snapshot_sensors(data, entry_id, async_add_entities, m2m_entities))
     sensors.extend(_build_eebus_admin_sensors(data.services.eebus_admin_coordinator, entry))
     sensors.extend(_build_bus_address_sensors(device_coordinator, entry_id))
     sensors.extend(_build_status_sensors(
@@ -97,16 +98,15 @@ async def async_setup_entry(
         regulator_device_id, data.listeners.zone_parent_device_ids or {}))
     sensors.extend(_build_energy_sensors(
         data.coordinators.energy_coordinator, entry_id, via_device, manufacturer))
-    for coordinator, entity_class in (
-        (data.services.pv_m2m_coordinator, HelianthusPVM2MSensor),
-        (data.services.storage_m2m_coordinator, HelianthusStorageM2MSensor),
-        (data.services.evse_m2m_coordinator, HelianthusEVSEM2MSensor),
+    for coordinator, entity_class, device_for in (
+        (data.services.pv_m2m_coordinator, HelianthusPVM2MSensor, pv_device),
+        (data.services.storage_m2m_coordinator, HelianthusStorageM2MSensor, storage_device),
+        (data.services.evse_m2m_coordinator, HelianthusEVSEM2MSensor, evse_device),
     ):
         if coordinator is not None:
             sensors.extend(_build_descriptor_sensors(
-                coordinator, entity_class, entry_id,
-                bound_asset_device(data.services, entry_id, coordinator.asset_ref),
-                async_add_entities, data.listeners.unsub_listeners))
+                coordinator, entity_class, entry_id, device_for,
+                async_add_entities, data, m2m_entities))
     sensors.extend(_build_adapter_info_sensors(
         data.coordinators.adapter_info_coordinator, entry_id, adapter_device_id))
 
@@ -680,30 +680,44 @@ def _build_energy_sensors(
 
 
 def _build_descriptor_sensors(
-    coordinator, entity_class, entry_id: str, device: AssetDevice,
-    async_add_entities, unsub_listeners: list,
+    coordinator, entity_class, entry_id: str, device_for,
+    async_add_entities, data: HelianthusRuntime, m2m_entities: dict[str, SensorEntity],
 ) -> list[SensorEntity]:
     """Return one entity per known descriptor and add later descriptors on update.
 
-    Every entity, including those the listener adds later, reports ``device``:
-    the one device of the coordinator's asset. The listener adds only
+    Every entity, including those the listener adds later, reports the device
+    that ``device_for`` derives from its own descriptor. The listener adds only
     descriptor keys not seen before, in one call per update, and its
-    unsubscribe callback is appended to ``unsub_listeners``.
+    unsubscribe callback is appended to the runtime's listener list.
+
+    When the shared graph already created the entity of a unique ID, that
+    entity stays the only one and follows the descriptor's reading. Every other
+    entity is recorded in ``m2m_entities`` by unique ID, and follows the
+    graph's admission and device as soon as the graph serves its element.
     """
     descriptors = tuple(getattr(coordinator.data, "descriptors", ()) or ())
     known_descriptor_keys = {descriptor.key for descriptor in descriptors}
 
     def _entities(new_descriptors) -> list[SensorEntity]:
-        return [
-            entity_class(
+        shared = getattr(data.semantic_snapshot_coordinator, "sensors", {})
+        entities = []
+        for descriptor in new_descriptors:
+            entity = entity_class(
                 coordinator=coordinator,
                 entry_id=entry_id,
                 asset_ref=coordinator.asset_ref,
                 descriptor=descriptor,
-                device=device,
+                device=device_for(entry_id, coordinator.asset_ref, descriptor),
             )
-            for descriptor in new_descriptors
-        ]
+            graph_sensor = shared.get(descriptor.unique_id)
+            if graph_sensor is not None and graph_sensor.shown:
+                graph_sensor.follow(entity)
+                continue
+            m2m_entities[descriptor.unique_id] = entity
+            entities.append(entity)
+            if graph_sensor is not None:
+                entity.follow_graph(graph_sensor)
+        return entities
 
     def _add_discovered_entities() -> None:
         current = coordinator.data
@@ -715,10 +729,12 @@ def _build_descriptor_sensors(
         if not new_descriptors:
             return
         known_descriptor_keys.update(descriptor.key for descriptor in new_descriptors)
-        async_add_entities(_entities(new_descriptors))
+        entities = _entities(new_descriptors)
+        if entities:
+            async_add_entities(entities)
 
     sensors = _entities(descriptors)
-    unsub_listeners.append(coordinator.async_add_listener(_add_discovered_entities))
+    data.listeners.unsub_listeners.append(coordinator.async_add_listener(_add_discovered_entities))
     return sensors
 
 

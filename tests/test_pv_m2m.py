@@ -2,7 +2,10 @@
 from __future__ import annotations
 import asyncio
 from copy import deepcopy
+from dataclasses import replace
+from decimal import Decimal, Inexact, Rounded, localcontext
 import json
+from pathlib import Path
 import sys
 from types import ModuleType
 import pytest
@@ -23,27 +26,105 @@ DIGEST = "sha256:" + "a" * 64
 REVISIONS = {"semantic": "1", "identity": "1", "facts": "1", "services": "1", "capabilities": "1"}
 def _key(fact="pv.energy.generated", dimension="pv.dimension.system", value="system"):
     return {"pack_id":"helianthus.pack.pv", "pack_version":"1.0.0", "fact_id":fact, "dimensions":[{"id":dimension,"value":{"kind":"text","text":value}}]}
-def _candidate(fact="pv.energy.generated", dimension="pv.dimension.system", value="system", *, coefficient="9007199254740993", exponent=-2, unit="unit.kilowatt_hour"):
+def _candidate(fact="pv.energy.generated", dimension="pv.dimension.system", value="system", *, coefficient="324259173170675748", exponent=3, unit="unit.joule"):
     key = _key(fact, dimension, value)
     return {"asset_id":"pv-asset-01","key":key,"candidates":[{"candidate_id":"candidate:one","key":deepcopy(key),"value":{"kind":"quantity","quantity":{"number":{"coefficient":coefficient,"exponent10":exponent},"unit":unit}},"quality":{"assertion":"observed","qualification":"qualified","promotion":"promoted","validity":"good","availability":"available","freshness":"fresh","reasons":[]},"times":{},"freshness_policy":{"policy_id":"pv.accumulator.v1","version":"1.0.0","fresh_for_ns":"1","retain_for_ns":"2","max_wall_uncertainty_ns":"0"},"origin":{"origin_id":"origin:one","kind":"native_observation","evidence":[{"owner":"test","kind":"test","digest":DIGEST,"contract":"test/v1","access":"public","redaction":"none"}]},"evidence":[{}],"revision":"1"}],"conflicts":[],"revision":"1"}
 def _payload(*, freshness="fresh", availability="available", selected=True):
+    # Synthetic contract envelope. No served Gateway data is embedded here.
     fact = _candidate(); snapshot = {"contract":"helianthus.semantic.kernel/v1","snapshot_id":"snapshot:one","asset_id":"pv-asset-01","revisions":REVISIONS,"evaluated_at":{},"evaluate_monotonic":{},"sources":[],"bindings":[],"identity_links":[],"facts":[fact],"services":[],"capabilities":[],"fences":[],"cursors":[]}
     evaluation = {"contract":"helianthus.semantic.evaluation/v1","snapshot_id":"snapshot:one","revisions":REVISIONS,"context":{},"facts":[{"candidate_id":"candidate:one","candidate_revision":"1","freshness":freshness,"effective_availability":availability}],"evaluation_digest":DIGEST}
     selections = [] if not selected else [{"contract":"helianthus.semantic.selection/v1","snapshot_id":"snapshot:one","revisions":REVISIONS,"evaluation_digest":DIGEST,"context":{},"key":_key(),"policy_id":"policy:gateway-pv-single-qualified","policy_version":"1.0.0","selected_candidate":"candidate:one","candidate_revision":"1","presentation_only":True}]
-    projection = {"contract":"helianthus.semantic.projection/v1","manifest":{"target_id":"target:gateway-semantic-pv","target_version":"1.0.0","kernel_version":"helianthus.semantic.kernel/v1","pack_versions":[{"id":"helianthus.pack.pv","version":"1.0.0"}],"mapping_revision":"1"},"snapshot_id":"snapshot:one","revisions":REVISIONS,"requested":[{"item_id":"inverter.ac.energy_lifetime","kind":"fact"}],"dispositions":[{"kind":"fact","item_id":"inverter.ac.energy_lifetime","outcome":"transformed","source_keys":[_key()],"loss":[{"kind":"policy"}],"reason":"counter_continuity_unavailable"}]}
+    projection = {"contract":"helianthus.semantic.projection/v1","manifest":{"target_id":"target:gateway-semantic-pv","target_version":"1.0.0","kernel_version":"helianthus.semantic.kernel/v1","pack_versions":[{"id":"helianthus.pack.pv","version":"1.0.0"}],"mapping_revision":"1"},"snapshot_id":"snapshot:one","revisions":REVISIONS,"requested":[{"item_id":"projection.gateway.pv.inverter.ac.energy_lifetime","kind":"fact"}],"dispositions":[{"kind":"fact","item_id":"projection.gateway.pv.inverter.ac.energy_lifetime","outcome":"transformed","source_keys":[_key()],"loss":[{"kind":"policy"}],"reason":"counter_continuity_unavailable"}]}
     return {"data":{"semantic_pv_current":{"snapshot":snapshot,"evaluation":evaluation,"selections":selections,"projection":projection}}}
+
+def _quantity(payload):
+    current = payload["data"]["semantic_pv_current"]
+    return current["snapshot"]["facts"][0]["candidates"][0]["value"]["quantity"]
+
 
 def test_parser_maps_generated_energy_without_legacy_continuity() -> None:
     snapshot = pv_m2m.parse_m2m_response(_payload(), expected_asset_ref="pv-asset-01")
     fact = snapshot.facts[0]
-    assert fact.fact_id == "pv.energy.active_export_total"
-    assert fact.unit == "Wh" and str(fact.value) == "9.007199254740993E+16"
+    assert fact.key == ("pv.energy.active_export_total", "scope", "total", "system")
+    assert fact.unit == "Wh" and fact.value == Decimal("9.007199254740993E+16")
+    assert (fact.coefficient, fact.scale, fact.origin_ref) == (
+        "324259173170675748", 3, "origin:one",
+    )
     assert not hasattr(fact, "continuity")
-@pytest.mark.parametrize("coefficient, exponent, expected", [("0", 0, "0E+3"), ("900719925474099312345678901234567890", -18, "900719925474099312345.678901234567890")])
+
+
+@pytest.mark.parametrize(
+    ("coefficient", "exponent", "expected"),
+    [
+        ("0", 0, "0E+3"),
+        ("3242591731706757524444444044444444404", -12, "900719925474099312345.678901234567890"),
+        ("12", 2, "0.333333333333"),
+    ],
+)
 def test_energy_wh_conversion_is_context_independent(coefficient, exponent, expected) -> None:
-    payload = _payload(); number = payload["data"]["semantic_pv_current"]["snapshot"]["facts"][0]["candidates"][0]["value"]["quantity"]["number"]
-    number["coefficient"], number["exponent10"] = coefficient, exponent
-    assert str(pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01").facts[0].value) == expected
+    payload = _payload()
+    source = {"coefficient": coefficient, "exponent10": exponent}
+    _quantity(payload)["number"] = source.copy()
+    with localcontext(prec=2) as context:
+        context.traps[Inexact] = True
+        context.traps[Rounded] = True
+        fact = pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01").facts[0]
+    assert fact.value == Decimal(expected)
+    assert (fact.coefficient, fact.scale) == (coefficient, exponent)
+    assert _quantity(payload)["number"] == source
+
+
+def _temperature_payload(unit="unit.kelvin"):
+    payload = _payload()
+    current = payload["data"]["semantic_pv_current"]
+    key = _key("pv.temperature.inverter", "pv.dimension.inverter", "inverter")
+    fact = current["snapshot"]["facts"][0]
+    candidate = fact["candidates"][0]
+    fact["key"] = key
+    candidate["key"] = deepcopy(key)
+    candidate["freshness_policy"]["policy_id"] = "pv.telemetry.fast.v1"
+    current["selections"][0]["key"] = deepcopy(key)
+    projection = current["projection"]
+    projection["requested"][0]["item_id"] = "projection.gateway.pv.inverter.temperature.cabinet"
+    projection["dispositions"][0].update(
+        item_id="projection.gateway.pv.inverter.temperature.cabinet",
+        source_keys=[deepcopy(key)],
+        loss=[{"kind": "provenance"}],
+        reason="provenance: cabinet sensor specificity reduced to inverter",
+    )
+    _quantity(payload).update(
+        unit=unit,
+        number={"coefficient": "28915123456789012345", "exponent10": -17},
+    )
+    return payload
+
+
+def test_parser_converts_kelvin_point_to_existing_celsius_display() -> None:
+    with localcontext(prec=2) as context:
+        context.traps[Inexact] = True
+        context.traps[Rounded] = True
+        fact = pv_m2m.parse_m2m_response(
+            _temperature_payload(), expected_asset_ref="pv-asset-01",
+        ).facts[0]
+    assert fact.key == ("pv.temperature", "sensor_id", "inverter", "inverter")
+    assert fact.unit == "Cel" and fact.value == Decimal("16.00123456789012345")
+    assert (fact.coefficient, fact.scale, fact.origin_ref) == (
+        "28915123456789012345", -17, "origin:one",
+    )
+
+
+@pytest.mark.parametrize("payload, unit", [
+    (_payload(), "unit.kilowatt_hour"), (_payload(), "unit.watt_hour"),
+    (_temperature_payload(), "unit.celsius"),
+])
+def test_noncanonical_wire_unit_makes_the_reading_unavailable(payload, unit, caplog) -> None:
+    payload = deepcopy(payload)
+    _quantity(payload)["unit"] = unit
+    fact = pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01").facts[0]
+    assert (fact.value, fact.availability) == (None, "UNAVAILABLE")
+    assert "invalid snapshot fact 0 unit" in caplog.text
+
+
 def test_non_energy_publishes_when_energy_is_validly_withheld() -> None:
     payload = _payload(); current = payload["data"]["semantic_pv_current"]
     fact = current["snapshot"]["facts"][0]; key = _key("pv.ac.frequency", "pv.dimension.inverter", "inverter")
@@ -51,10 +132,10 @@ def test_non_energy_publishes_when_energy_is_validly_withheld() -> None:
     candidate["value"] = {"kind":"quantity","quantity":{"number":{"coefficient":"50","exponent10":0},"unit":"unit.hertz"}}
     candidate["freshness_policy"] = {"policy_id":"pv.telemetry.fast.v1","version":"1.0.0","fresh_for_ns":"1","retain_for_ns":"2","max_wall_uncertainty_ns":"0"}
     current["selections"][0]["key"] = deepcopy(key)
-    projection = current["projection"]; projection["requested"][0] = {"item_id":"inverter.ac.frequency","kind":"fact"}
-    projection["dispositions"][0] = {"kind":"fact","item_id":"inverter.ac.frequency","outcome":"exact","source_keys":[deepcopy(key)],"loss":[]}
-    projection["requested"].append({"item_id":"inverter.ac.energy_lifetime","kind":"fact"})
-    projection["dispositions"].append({"kind":"fact","item_id":"inverter.ac.energy_lifetime","outcome":"withheld","source_keys":[],"loss":[],"reason":"mapping.native_fact_missing"})
+    projection = current["projection"]; projection["requested"][0] = {"item_id":"projection.gateway.pv.inverter.ac.frequency","kind":"fact"}
+    projection["dispositions"][0] = {"kind":"fact","item_id":"projection.gateway.pv.inverter.ac.frequency","outcome":"exact","source_keys":[deepcopy(key)],"loss":[]}
+    projection["requested"].append({"item_id":"projection.gateway.pv.inverter.ac.energy_lifetime","kind":"fact"})
+    projection["dispositions"].append({"kind":"fact","item_id":"projection.gateway.pv.inverter.ac.energy_lifetime","outcome":"withheld","source_keys":[],"loss":[],"reason":"mapping.native_fact_missing"})
     snapshot = pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01")
     assert [fact.fact_id for fact in snapshot.facts] == ["pv.ac.frequency"]
 def test_parser_preserves_stale_value_without_presentation_selection() -> None:
@@ -67,13 +148,21 @@ def test_parser_rejects_inner_fact_asset_mismatch() -> None:
     payload = _payload(); payload["data"]["semantic_pv_current"]["snapshot"]["facts"][0]["asset_id"] = "pv-asset-other"
     with pytest.raises(pv_m2m.PVM2MProtocolError, match="asset"):
         pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01")
-@pytest.mark.parametrize("value", ["inverter", "phase:L1"])
-def test_parser_rejects_crossed_energy_dimension_value(value) -> None:
-    payload = _payload(); key = payload["data"]["semantic_pv_current"]["snapshot"]["facts"][0]["key"]
-    key["dimensions"][0]["value"]["text"] = value
-    payload["data"]["semantic_pv_current"]["snapshot"]["facts"][0]["candidates"][0]["key"] = deepcopy(key)
-    with pytest.raises(pv_m2m.PVM2MProtocolError, match="dimension"):
-        pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01")
+def _graph(payload, *records):
+    """Add the reply's own graph records: (resource id, kind, state, slot)."""
+    evidence = [{"owner":"helianthus.pack.pv","kind":"synthetic.slot","digest":DIGEST,"contract":"test/v1","access":"public","redaction":"none"}]
+    payload["data"]["semantic_pv_current"]["snapshot"]["resources"] = [
+        {"resource_id":resource_id,"kind":kind,"anchor":{"class":"component" if kind == "resource.phase" else "equipment","basis":"operator_slot","slot":slot,"evidence":evidence},
+         "state":state,"origin":{"origin_id":"origin:one","kind":"operator","evidence":evidence},"revision":"1"}
+        for resource_id, kind, state, slot in records]
+    return payload
+def test_energy_subject_must_be_a_current_pv_system_of_the_reply() -> None:
+    accepted = _graph(_payload(), ("system", "resource.pv_system", "current", "slot"), ("inverter-1", "resource.inverter", "current", "slot"))
+    snapshot = pv_m2m.parse_m2m_response(accepted, expected_asset_ref="pv-asset-01")
+    assert snapshot.facts[0].resource_id == "system" and snapshot.equipment_id == "inverter-1"
+    for records in ((), (("other", "resource.pv_system", "current", "slot"),), (("system", "resource.inverter", "current", "slot"),), (("system", "resource.pv_system", "retired", "slot"),)):
+        with pytest.raises(pv_m2m.PVM2MProtocolError, match="dimension"):
+            pv_m2m.parse_m2m_response(_graph(_payload(), *records), expected_asset_ref="pv-asset-01")
 @pytest.mark.parametrize("mutate", [
     lambda payload: payload["data"]["semantic_pv_current"]["projection"].update({"requested":[]}),
     lambda payload: payload["data"]["semantic_pv_current"]["projection"]["dispositions"][0].update({"source_keys":[_key("pv.ac.frequency", "pv.dimension.inverter", "inverter")]}),
@@ -83,25 +172,30 @@ def test_parser_rejects_unbound_energy_projection_loss(mutate) -> None:
     with pytest.raises(pv_m2m.PVM2MProtocolError, match="projection"):
         pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01")
 @pytest.mark.parametrize("mutate", [
-    lambda payload: (payload["data"]["semantic_pv_current"]["projection"]["requested"].append({"item_id":"inverter.ac.frequency","kind":"fact"}), payload["data"]["semantic_pv_current"]["projection"]["dispositions"].append(deepcopy(payload["data"]["semantic_pv_current"]["projection"]["dispositions"][0]))),
-    lambda payload: (payload["data"]["semantic_pv_current"]["projection"]["requested"].append({"item_id":"inverter.ac.frequency","kind":"fact"}), payload["data"]["semantic_pv_current"]["projection"]["dispositions"].append(deepcopy(payload["data"]["semantic_pv_current"]["projection"]["dispositions"][0]))),
+    lambda payload: (payload["data"]["semantic_pv_current"]["projection"]["requested"].append({"item_id":"projection.gateway.pv.inverter.ac.frequency","kind":"fact"}), payload["data"]["semantic_pv_current"]["projection"]["dispositions"].append(deepcopy(payload["data"]["semantic_pv_current"]["projection"]["dispositions"][0]))),
+    lambda payload: (payload["data"]["semantic_pv_current"]["projection"]["requested"].append({"item_id":"projection.gateway.pv.inverter.ac.frequency","kind":"fact"}), payload["data"]["semantic_pv_current"]["projection"]["dispositions"].append(deepcopy(payload["data"]["semantic_pv_current"]["projection"]["dispositions"][0]))),
 ])
 def test_parser_rejects_duplicate_or_missing_projection_disposition(mutate) -> None:
     payload = _payload(); mutate(payload)
     with pytest.raises(pv_m2m.PVM2MProtocolError, match="disposition"):
         pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01")
+def _row(fact_id="pv.ac.power.active", kind="scope", value="total", resource="inverter-1", unique_id="entry-1|inverter-1|saved"):
+    return {"fact_id":fact_id, "dimension":{"kind":kind,"value":value}, "resource_id":resource, "equipment_id":"inverter-1", "unique_id":unique_id}
+def _load(*rows, version=1, entry_id="entry-1"):
+    return pv_m2m.load_pv_descriptor_store({"schema_version":version,"asset_ref":"pv-asset-01","descriptors":list(rows)}, entry_id=entry_id, asset_ref="pv-asset-01")
+def test_descriptor_store_round_trip_retains_the_published_identity() -> None:
+    descriptors = _load(_row())
+    assert descriptors[0] == pv_m2m.PVM2MDescriptor("pv.ac.power.active", ("scope", "total"), "inverter-1", "inverter-1", "entry-1|inverter-1|saved")
+    assert pv_m2m.serialize_pv_descriptor_store("pv-asset-01", descriptors)["descriptors"] == [_row()]
 @pytest.mark.parametrize("version, row", [
+    (0, _row()), (2, _row()), (True, _row()),
+    (1, _row(unique_id="other|inverter-1|saved")), (1, _row(unique_id="entry-1-pv-saved")),
     (1, {"fact_id":"pv.ac.power.active", "dimension":{"scope":"total"}, "unique_id":"entry-1-pv-saved"}),
     (0, {"fact_id":"pv.ac.power.active", "dimension_key":"scope", "dimension_value":"total", "unique_id":"entry-1-pv-saved"}),
 ])
-def test_descriptor_storage_migration_retains_published_id(version, row) -> None:
-    descriptors = pv_m2m.load_pv_descriptor_store({"schema_version":version,"asset_ref":"pv-asset-01","descriptors":[row]}, entry_id="entry-1", asset_ref="pv-asset-01")
-    assert descriptors[0].unique_id == "entry-1-pv-saved"
-    assert pv_m2m.serialize_pv_descriptor_store("pv-asset-01", descriptors)["descriptors"][0]["unique_id"] == "entry-1-pv-saved"
-@pytest.mark.parametrize("wire, internal, fact_id, value", [("sensorId", "sensor_id", "pv.temperature", "sensor-1"), ("phasePair", "phase_pair", "pv.ac.voltage.line_to_line", "L1_L2")])
-def test_descriptor_graphql_wire_dimensions_preserve_id(wire, internal, fact_id, value) -> None:
-    descriptors = pv_m2m.load_pv_descriptor_store({"schema_version":1,"asset_ref":"pv-asset-01","descriptors":[{"fact_id":fact_id,"dimension":{wire:value},"unique_id":"entry-1-pv-saved"}]}, entry_id="entry-1", asset_ref="pv-asset-01")
-    assert descriptors[0].dimension == (internal, value) and descriptors[0].unique_id == "entry-1-pv-saved"
+def test_descriptor_store_accepts_only_the_current_form_of_its_own_entry(version, row) -> None:
+    with pytest.raises(pv_m2m.PVM2MProtocolError):
+        _load(row, version=version)
 @pytest.mark.parametrize("path", [("requested", 0, "item_id"), ("dispositions", 0, "kind")])
 def test_parser_rejects_unhashable_projection_pair_members(path) -> None:
     payload = _payload(); payload["data"]["semantic_pv_current"]["projection"][path[0]][path[1]][path[2]] = []
@@ -139,31 +233,19 @@ def test_parser_rejects_malformed_fact_envelope_revision(revision) -> None:
     if revision is None: del fact["revision"]
     else: fact["revision"] = revision
     with pytest.raises(pv_m2m.PVM2MProtocolError): pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01")
-@pytest.mark.parametrize("version, row", [
-    (0, {"fact_id":"pv.unknown", "dimension_key":"scope", "dimension_value":"total", "unique_id":"entry-1-pv-saved"}),
-    (1, {"fact_id":"pv.unknown", "dimension":{"scope":"total"}, "unique_id":"entry-1-pv-saved"}),
-    (0, {"fact_id":"pv.ac.frequency", "dimension_key":"phase", "dimension_value":"L1", "unique_id":"entry-1-pv-saved"}),
-    (1, {"fact_id":"pv.ac.frequency", "dimension":{"phase":"L1"}, "unique_id":"entry-1-pv-saved"}),
+@pytest.mark.parametrize("row", [
+    _row("pv.unknown"), _row("pv.ac.frequency", "phase", "L1"), _row("pv.ac.current", "phase", "L4"),
+    _row("pv.ac.frequency", "scope", "wrong"), _row("pv.temperature", "sensor_id", "host:443"),
 ])
-def test_descriptor_store_rejects_unknown_or_incompatible_identity(version, row) -> None:
-    with pytest.raises(pv_m2m.PVM2MProtocolError): pv_m2m.load_pv_descriptor_store({"schema_version":version,"asset_ref":"pv-asset-01","descriptors":[row]}, entry_id="entry-1", asset_ref="pv-asset-01")
+def test_descriptor_store_rejects_unknown_or_incompatible_identity(row) -> None:
+    with pytest.raises(pv_m2m.PVM2MProtocolError, match="unsupported descriptor identity"): _load(row)
 def test_every_supported_descriptor_identity_retains_saved_unique_id() -> None:
-    wire = {"phase_pair":"phasePair", "input_id":"inputId", "sensor_id":"sensorId"}
-    rows = []
-    for index, (fact_id, dimensions) in enumerate(pv_m2m._DESCRIPTOR_DIMENSIONS.items()):
-        for dimension in dimensions:
-            key = wire.get(dimension, dimension)
-            value = {"scope":"total", "phase":"L1", "phase_pair":"L1_L2", "input_id":"input-1", "sensor_id":"sensor-1"}[dimension]
-            rows.append({"fact_id":fact_id,"dimension":{key:value},"unique_id":f"entry-1-pv-{index}-{dimension}"})
-    descriptors = pv_m2m.load_pv_descriptor_store({"schema_version":1,"asset_ref":"pv-asset-01","descriptors":rows}, entry_id="entry-1", asset_ref="pv-asset-01")
-    assert {item.unique_id for item in descriptors} == {row["unique_id"] for row in rows}
-@pytest.mark.parametrize("version, dimension", [(0, ("phase", "L4")), (1, ("scope", "wrong")), (0, ("input_id", "192.0.2.1")), (1, ("sensor_id", "host:443")), (1, ("sensor_id", "https://host"))])
-def test_descriptor_store_rejects_invalid_dimension_values(version, dimension) -> None:
-    kind, value = dimension
-    if version == 0: row = {"fact_id":"pv.ac.current" if kind == "phase" else "pv.dc.current" if kind == "input_id" else "pv.temperature" if kind == "sensor_id" else "pv.ac.frequency", "dimension_key":kind,"dimension_value":value,"unique_id":"entry-1-pv-saved"}
-    else:
-        wire = {"input_id":"inputId", "sensor_id":"sensorId"}.get(kind, kind); row = {"fact_id":"pv.ac.current" if kind == "phase" else "pv.dc.current" if kind == "input_id" else "pv.temperature" if kind == "sensor_id" else "pv.ac.frequency", "dimension":{wire:value},"unique_id":"entry-1-pv-saved"}
-    with pytest.raises(pv_m2m.PVM2MProtocolError): pv_m2m.load_pv_descriptor_store({"schema_version":version,"asset_ref":"pv-asset-01","descriptors":[row]}, entry_id="entry-1", asset_ref="pv-asset-01")
+    rows = [
+        _row(fact_id, kind, value, unique_id=f"entry-1|{fact_id}|{value}")
+        for fact_id, (kind, values) in pv_m2m._DESCRIPTOR_DIMENSIONS.items() for value in values
+    ]
+    assert len(rows) == 11
+    assert [item.unique_id for item in _load(*rows)] == [row["unique_id"] for row in rows]
 @pytest.mark.parametrize("field, value", [("candidate_revision", "2"), ("key", _key("pv.ac.frequency", "pv.dimension.inverter", "inverter"))])
 def test_parser_rejects_selection_not_bound_to_candidate(field, value) -> None:
     payload = _payload(); payload["data"]["semantic_pv_current"]["selections"][0][field] = value
@@ -197,3 +279,49 @@ def test_client_uses_exact_fixed_gateway_operation() -> None:
     session = _Session(); client = pv_m2m.PVM2MClient(session=session, endpoint="https://pv.example.test/graphql/m2m/v1", asset_ref="pv-asset-01")
     asyncio.run(client.async_current_snapshot())
     assert session.kwargs["json"] == {"operationName":"SemanticPVCurrent","query":pv_m2m.SEMANTIC_PV_CURRENT_QUERY,"variables":{"request":{"contract_id":"PUBLIC_GRAPHQL_SEMANTIC_PV_V1","asset_ref":"pv-asset-01"}}}
+
+
+SERVED = Path(__file__).parent / "fixtures" / "gateway_m2m_pv_si.json"
+
+
+def _served() -> tuple[dict, str]:
+    payload = json.loads(SERVED.read_text(encoding="utf-8"))
+    return payload, payload["data"]["semantic_pv_current"]["snapshot"]["asset_id"]
+
+
+def test_the_served_reply_keeps_the_existing_display_values_and_units() -> None:
+    payload, asset = _served()
+    snapshot = pv_m2m.parse_m2m_response(payload, expected_asset_ref=asset)
+    assert {fact.key[:3]: (fact.value, fact.unit) for fact in snapshot.facts} == {
+        ("pv.ac.power.active", "scope", "total"): (Decimal("4321.5"), "W"),
+        ("pv.ac.frequency", "scope", "total"): (Decimal(50), "Hz"),
+        ("pv.operating.state", "scope", "total"): ("generating", "1"),
+        ("pv.temperature", "sensor_id", "inverter"): (Decimal(0), "Cel"),
+        **{("pv.ac.current", "phase", phase): (Decimal(0), "A") for phase in ("L1", "L2", "L3")},
+        **{("pv.ac.voltage.line_to_neutral", "phase", phase): (Decimal(0), "V") for phase in ("L1", "L2", "L3")},
+        ("pv.energy.active_export_total", "scope", "total"): (Decimal(0), "Wh"),
+    }
+    assert all((fact.availability, fact.freshness) == ("AVAILABLE", "FRESH") for fact in snapshot.facts)
+
+
+def test_the_served_reply_gives_one_equipment_and_distinct_stable_identities() -> None:
+    payload, asset = _served()
+    snapshots = [pv_m2m.parse_m2m_response(deepcopy(payload), expected_asset_ref=asset) for _ in range(2)]
+    first, again = ([pv_m2m.build_pv_unique_id("entry-1", fact) for fact in item.facts] for item in snapshots)
+    assert first == again and len(set(first)) == 11
+    inverter, = {fact.resource_id for fact in snapshots[0].facts if fact.fact_id == "pv.ac.power.active"}
+    assert snapshots[0].equipment_id == inverter
+
+
+@pytest.mark.parametrize("field", ["entry", "resource", "element", "dimension id", "dimension value"])
+def test_each_identity_field_changes_the_unique_id(field) -> None:
+    fact = pv_m2m.parse_m2m_response(_payload(), expected_asset_ref="pv-asset-01").facts[0]
+    element, dimension, text = fact.semantic_key
+    entry = "entry-2" if field == "entry" else "entry-1"
+    changed = {
+        "resource": replace(fact, resource_id="resource:other"),
+        "element": replace(fact, semantic_key=("pv.ac.frequency", dimension, text)),
+        "dimension id": replace(fact, semantic_key=(element, "pv.dimension.inverter", text)),
+        "dimension value": replace(fact, semantic_key=(element, dimension, "other")),
+    }.get(field, fact)
+    assert pv_m2m.build_pv_unique_id(entry, changed) != pv_m2m.build_pv_unique_id("entry-1", fact)

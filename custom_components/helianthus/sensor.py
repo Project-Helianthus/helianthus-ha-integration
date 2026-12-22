@@ -19,7 +19,9 @@ from .device_ids import (
     energy_identifier,
 )
 from .asset_device import AssetDevice
+from .graph_governed import GraphGovernedEntity
 from .pv_m2m import (
+    PV_ELEMENT_IDS,
     PVM2MDescriptor,
     PVM2MFact,
 )
@@ -32,6 +34,7 @@ from .evse_m2m import (
     EVSEM2MFact,
 )
 from .sensor_descriptors import (
+    element_translation,
     ADAPTER_INFO_FIELDS,
     ADAPTER_STATUS_FIELDS,
     BOILER_DIAGNOSTICS_SENSOR_FIELDS,
@@ -1208,7 +1211,7 @@ def _pv_sensor_metadata(fact_id: str, unit: str) -> tuple[str | None, str | None
     return None, None, None
 
 
-class HelianthusPVM2MSensor(CoordinatorEntity, SensorEntity):
+class HelianthusPVM2MSensor(GraphGovernedEntity, CoordinatorEntity, SensorEntity):
     """One persisted canonical PV fact identity."""
 
     _attr_has_entity_name = True
@@ -1228,8 +1231,8 @@ class HelianthusPVM2MSensor(CoordinatorEntity, SensorEntity):
         self._descriptor = descriptor
         self._device = device
         self._attr_unique_id = descriptor.unique_id
-        dimension = f"{descriptor.dimension[0]} {descriptor.dimension[1]}"
-        self._attr_name = f"{descriptor.fact_id.removeprefix('pv.').replace('.', ' ').replace('_', ' ').title()} {dimension}"
+        self._attr_translation_key, self._attr_translation_placeholders = element_translation(
+            PV_ELEMENT_IDS[descriptor.fact_id], descriptor.dimension[1])
         fact = self._fact()
         unit = fact.unit if fact is not None else _pv_expected_unit(descriptor.fact_id)
         device_class, native_unit, state_class = _pv_sensor_metadata(
@@ -1258,13 +1261,14 @@ class HelianthusPVM2MSensor(CoordinatorEntity, SensorEntity):
             and getattr(data, "source_available", False)
             and fact is not None
             and fact.availability == "AVAILABLE"
-            and fact.freshness in {"FRESH", "STALE"}
+            and fact.freshness == "FRESH"
         )
 
     @property
     def native_value(self) -> Any:
         fact = self._fact()
-        if fact is None or fact.availability != "AVAILABLE" or fact.freshness == "EXPIRED":
+        if (fact is None or fact.availability != "AVAILABLE" or fact.freshness != "FRESH"
+                or self.graph_withheld):
             return None
         if isinstance(fact.value, tuple):
             return ", ".join(fact.value)
@@ -1292,10 +1296,6 @@ class HelianthusPVM2MSensor(CoordinatorEntity, SensorEntity):
             attributes["symbols"] = list(fact.value)
         return attributes
 
-    @property
-    def device_info(self) -> DeviceInfo:
-        return self._device.device_info()
-
 
 def _pv_expected_unit(fact_id: str) -> str:
     if fact_id in {"pv.energy.active_export_total", "pv.dc.energy.active_total"}:
@@ -1317,7 +1317,7 @@ def _pv_expected_unit(fact_id: str) -> str:
     return "W"
 
 
-class HelianthusStorageM2MSensor(CoordinatorEntity, SensorEntity):
+class HelianthusStorageM2MSensor(GraphGovernedEntity, CoordinatorEntity, SensorEntity):
     """One persisted public Storage fact identity."""
 
     _attr_has_entity_name = True
@@ -1330,7 +1330,8 @@ class HelianthusStorageM2MSensor(CoordinatorEntity, SensorEntity):
         self._descriptor = descriptor
         self._device = device
         self._attr_unique_id = descriptor.unique_id
-        self._attr_name = descriptor.fact_id.removeprefix("storage.").replace(".", " ").replace("_", " ").title()
+        self._attr_translation_key, self._attr_translation_placeholders = element_translation(
+            descriptor.fact_id, None)
         fact = self._fact()
         device_class, unit, state_class = _storage_sensor_metadata(descriptor.fact_id, fact.unit if fact else None)
         if device_class is not None:
@@ -1357,13 +1358,14 @@ class HelianthusStorageM2MSensor(CoordinatorEntity, SensorEntity):
             and getattr(data, "source_available", False)
             and fact is not None
             and fact.availability == "AVAILABLE"
-            and fact.freshness in {"FRESH", "STALE"}
+            and fact.freshness == "FRESH"
         )
 
     @property
     def native_value(self) -> Any:
         fact = self._fact()
-        if fact is None or fact.availability != "AVAILABLE" or fact.freshness == "EXPIRED":
+        if (fact is None or fact.availability != "AVAILABLE" or fact.freshness != "FRESH"
+                or self.graph_withheld):
             return None
         return fact.value
 
@@ -1381,10 +1383,6 @@ class HelianthusStorageM2MSensor(CoordinatorEntity, SensorEntity):
             "freshness_policy": fact.freshness_policy,
         }
 
-    @property
-    def device_info(self) -> DeviceInfo:
-        return self._device.device_info()
-
 
 class HelianthusEVSEM2MSensor(CoordinatorEntity, SensorEntity):
     """One stable, read-only EVSE current-limit entity."""
@@ -1400,11 +1398,8 @@ class HelianthusEVSEM2MSensor(CoordinatorEntity, SensorEntity):
         self._entry_id, self._asset_ref, self._descriptor = entry_id, asset_ref, descriptor
         self._device = device
         self._attr_unique_id = descriptor.unique_id
-        label = descriptor.fact_id.removeprefix("evse.limit.").replace("_", " ").title()
-        if descriptor.fact_id == "evse.limit.allocated_current":
-            dimension = descriptor.dimension[0].replace("_", " ").title()
-            label = f"{label} ({dimension}: {descriptor.dimension[1]})"
-        self._attr_name = label
+        self._attr_translation_key, self._attr_translation_placeholders = element_translation(
+            descriptor.fact_id, descriptor.dimension[1])
 
     def _fact(self) -> EVSEM2MFact | None:
         facts = getattr(self.coordinator.data, "facts", {})

@@ -2,6 +2,10 @@
 
 This is the proposed migration contract for [issue #382](https://github.com/Project-Helianthus/helianthus-ha-integration/issues/382), a partial slice of Project #2. It specifies a later implementation decision after M33; it changes no sensor, descriptor store, API, or runtime owner. It does not replace the [shared snapshot consumer contract](https://github.com/Project-Helianthus/helianthus-ha-integration/blob/main/docs/semantic-snapshot-consumer.md) (M30). Nothing here promises stability before Helianthus 1.0.
 
+The integration now gives PV and storage entities the identity of the
+[semantic graph consumer](semantic-graph-consumer.md#entity-identity). The legacy
+unique IDs and pack-dimension keys below describe the state before that change.
+
 **Proven** below means inspected source behavior only. **Hypothesis** means a proposed migration rule or synthetic expected result. **Unknown** means missing equivalence or runtime evidence. These evidence labels are separate from source qualification, acquisition, freshness, promotion and measurement admission. There is no new principal, credential or permission gate; authentication and authorization remain 0.11 work. Existing trust and admission checks remain mandatory.
 
 ## Source boundary and present behavior
@@ -16,7 +20,7 @@ The public sources for this inventory are:
 
 Proven: discovery skips a descriptor with `legacy_covered=True` only for the asset bound to the matching legacy PV or Storage consumer, regardless of whether that entry has a legacy entity; other assets get full coverage. It does not reconcile registries or transfer ownership. There are exactly **14 flagged descriptor rows: seven PV and seven Storage**. This is a descriptor inventory, not a promise of 14 entities: phases expand, absent facts create none, and saved descriptors can survive without a current fact.
 
-Proven: the legacy setup creates entities from saved/discovered descriptors and registers each coordinator's discovery listener. Both legacy sensor classes allow an AVAILABLE fact with FRESH or STALE freshness when the source/coordinator is available. Shared sensors instead require fresh evaluated input. Reusing a legacy ID alone would therefore not prove behavioral compatibility.
+Proven: the legacy setup creates entities from saved/discovered descriptors and registers each coordinator's discovery listener. Both legacy sensor classes show an AVAILABLE fact only while its freshness is FRESH and the source/coordinator is available. Shared sensors also require fresh evaluated input. Reusing a legacy ID alone would therefore not prove behavioral compatibility.
 
 ## Exact inventory and decisions
 
@@ -62,7 +66,7 @@ Conversely, persisted legacy PV descriptors may include `pv.ac.voltage.line_to_l
 
 **U — unsupported/unknown gateway.** Before cutover, root support None/False leaves the old owner untouched and creates no shared replacement. Missing root sets unsupported, stops shared retries until unload/setup, per the consumer contract. After committed cutover, a lost root makes the migrated entity unavailable; it does not reactivate M2M. Only explicit rollback can restore that owner. Transient errors and missing subfields on a supported root reject the attempt, not establish a thinner supported API.
 
-**S — stale, unavailable or missing input.** A proposed migrated entity requires the existing shared admission checks: coherent detached wrapper, current native source/binding/epoch/generation, qualified identity link with basis, observed/qualified/promoted/good/available quality, fresh evaluated availability joined by candidate identity and revision, exact loss-free projection and valid typed value/unit/range. Unknown policy, conflict, multiple candidates, missing evidence or unproven equivalence withholds migration. After cutover these conditions make the entity unavailable while retaining descriptors and last-known-good evidence. Legacy STALE grace is a documented behavior difference requiring later review; migration must not inherit it implicitly or pretend the shared policy already preserves it.
+**S — stale, unavailable or missing input.** A proposed migrated entity requires the existing shared admission checks: coherent detached wrapper, current native source/binding/epoch/generation, qualified identity link with basis, observed/qualified/promoted/good/available quality, fresh evaluated availability joined by candidate identity and revision, exact loss-free projection and valid typed value/unit/range. Unknown policy, conflict, multiple candidates, missing evidence or unproven equivalence withholds migration. After cutover these conditions make the entity unavailable while retaining descriptors and last-known-good evidence. The legacy sensors have no STALE grace either.
 
 **L — partial state and loss.** A valid response with one unavailable asset keeps readable siblings; a malformed or mixed attempt retains the previous accepted detached state for diagnostics and marks affected live readings unavailable. Do not turn sparse publication into deletion. Keep original observation times, clocks/epochs, freshness policy, candidate revision and evaluated deadlines; receipt/reload time never rejuvenates evidence. Present exact zero remains zero, absent remains absent. Retained observations remain historical and cannot substitute for active candidates. There is no silent M2M, MCP, eBUS tool or reduced-query fallback on shared read failure.
 
@@ -78,7 +82,7 @@ Conversely, persisted legacy PV descriptors may include `pv.ac.voltage.line_to_l
 4. Commit the ownership generation durably, then attach one shared-backed writer to each preserved entity identity/metadata. Publish only after admission and continuity validation; failure after commit follows S/L, not automatic rollback. Keep the old descriptor data for reversible recovery. Commit need not be globally atomic across entries; entry isolation is mandatory. If the chosen HA persistence/lifecycle primitives cannot guarantee this ordering, withhold implementation pending an owner decision.
 5. Verify one writer and one registry entity per mapped pair, preserved settings/statistics, no replacement IDs and no extra discovery. Clean up subscriptions on unload. Exercise B/I before rollout. There is no authorization control or operation dispatch in this transaction.
 
-The ownership record and persistence mechanism, HA reattachment behavior, continuity policy for transformed rows, and stale-grace decision remain Unknown. Implementing these needs a separate reviewed change; this prose does not authorize an API workaround. Keep deterministic public envelopes, native provenance, partial last-known-good state, legacy eBUS MCP compatibility and gateway GraphQL/MCP parity. HA does not call MCP to establish parity. G5 D1–D5/O8 and driver-owned eeBUS output binding remain unchanged.
+The ownership record and persistence mechanism, HA reattachment behavior, and continuity policy for transformed rows remain Unknown. Implementing these needs a separate reviewed change; this prose does not authorize an API workaround. Keep deterministic public envelopes, native provenance, partial last-known-good state, legacy eBUS MCP compatibility and gateway GraphQL/MCP parity. HA does not call MCP to establish parity. G5 D1–D5/O8 and driver-owned eeBUS output binding remain unchanged.
 
 ## Synthetic acceptance cases and later owner decision
 

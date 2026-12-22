@@ -12,7 +12,7 @@ import pytest
 from types import SimpleNamespace
 
 from test_circuit import number_platform as number
-from custom_components.helianthus.semantic_snapshot import SEMANTIC_SNAPSHOT_QUERY, _key
+from custom_components.helianthus.semantic_snapshot import SEMANTIC_SNAPSHOT_QUERY, fact_key
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENT = ROOT / "custom_components/helianthus"
@@ -157,7 +157,7 @@ def test_generic_fact_identity_joins_preserve_every_axis(axis):
         after["dimensions"][0]["value"] = True
     else:
         after[axis] = "changed"
-    assert _key(before) != _key(after)
+    assert fact_key(before) != fact_key(after)
 
 
 @pytest.mark.parametrize("entry_id", ["entry-1", "entry-synthetic"])

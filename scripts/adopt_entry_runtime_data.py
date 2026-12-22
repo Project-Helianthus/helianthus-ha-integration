@@ -46,7 +46,6 @@ RUNTIME_ATTRIBUTES = {
             "pv_m2m_coordinator", "pv_m2m_boundary", "pv_m2m_option_signature",
             "storage_m2m_coordinator", "storage_m2m_boundary", "storage_m2m_option_signature",
             "evse_m2m_coordinator", "evse_m2m_boundary", "evse_m2m_option_signature",
-            "semantic_asset_selection_signature",
         )
     },
     "graphql_client": "connection.client",
