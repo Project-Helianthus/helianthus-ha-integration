@@ -20,6 +20,7 @@ import re
 
 import pytest
 
+from ebusreg_fixtures import VIEW
 from test_coordinator import (
     GraphQLResponseError,
     QUERY_CIRCUITS,
@@ -97,7 +98,7 @@ def test_fixture_records_the_circuit_fields_and_nothing_pending() -> None:
 @pytest.mark.parametrize("field", FIELDS, ids=lambda f: f["name"])
 def test_every_published_circuit_field_is_requested_under_its_object_or_declared_unread(field) -> None:  # noqa: ANN001
     paths = _leaf_paths(QUERY_CIRCUITS)
-    requested = f"circuits.{field['bucket']}.{field['name']}" in paths
+    requested = f"{VIEW}.circuits.{field['bucket']}.{field['name']}" in paths
     assert requested is (field["name"] not in UNREAD), field
 
 

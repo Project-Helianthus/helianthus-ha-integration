@@ -6,6 +6,7 @@ import asyncio
 import sys
 import types
 
+from ebusreg_fixtures import subscription_message
 from runtime_fixtures import attach_runtime
 from test_entity_translations import catalog_entity_name
 
@@ -307,16 +308,9 @@ def test_subscription_dispatches_radio_updates_to_radio_coordinator() -> None:
             self.seen = payload
 
     fake = _FakeRadioCoordinator()
-    message = {
-        "type": "next",
-        "payload": {
-            "data": {
-                "radio_devices_update": [
-                    {"group": 0x09, "instance": 1, "device_connected": True}
-                ]
-            }
-        },
-    }
+    message = subscription_message(
+        "radio_devices", [{"group": 0x09, "instance": 1, "device_connected": True}]
+    )
 
     asyncio.run(
         subscriptions._handle_message(
@@ -337,7 +331,7 @@ def test_subscription_ignores_null_frames_without_crashing() -> None:
         def __init__(self) -> None:
             self.data = {
                 "boiler_status": {
-                    "state": {"flow_temperature_c": 60.0, "central_heating_pump_active": False},
+                    "state": {"flow_temperature": 60.0, "central_heating_pump_active": False},
                     "diagnostics": {"heating_status_raw": 1},
                 }
             }
@@ -357,7 +351,7 @@ def test_subscription_ignores_null_frames_without_crashing() -> None:
         )
     )
 
-    assert boiler.data["boiler_status"]["state"]["flow_temperature_c"] == 60.0
+    assert boiler.data["boiler_status"]["state"]["flow_temperature"] == 60.0
     assert boiler.data["boiler_status"]["diagnostics"]["heating_status_raw"] == 1
 
 
@@ -367,7 +361,7 @@ def test_subscription_merges_partial_boiler_updates_non_destructively() -> None:
             self.data = {
                 "boiler_status": {
                     "state": {
-                        "flow_temperature_c": 60.0,
+                        "flow_temperature": 60.0,
                         "return_temperature_c": 41.5,
                         "central_heating_pump_active": False,
                     },
@@ -382,16 +376,7 @@ def test_subscription_merges_partial_boiler_updates_non_destructively() -> None:
 
     asyncio.run(
         subscriptions._handle_message(
-            {
-                "type": "next",
-                "payload": {
-                    "data": {
-                        "boiler_status_update": {
-                            "state": {"flow_temperature_c": 63.5},
-                        }
-                    }
-                },
-            },
+            subscription_message("boiler", {"state": {"flow_temperature": 63.5}}),
             semantic_coordinator=None,
             energy_coordinator=None,
             boiler_coordinator=boiler,
@@ -399,7 +384,7 @@ def test_subscription_merges_partial_boiler_updates_non_destructively() -> None:
         )
     )
 
-    assert boiler.data["boiler_status"]["state"]["flow_temperature_c"] == 63.5
+    assert boiler.data["boiler_status"]["state"]["flow_temperature"] == 63.5
     assert boiler.data["boiler_status"]["state"]["return_temperature_c"] == 41.5
     assert boiler.data["boiler_status"]["state"]["central_heating_pump_active"] is False
     assert boiler.data["boiler_status"]["diagnostics"]["heating_status_raw"] == 1
@@ -411,7 +396,7 @@ def test_subscription_keeps_nested_boiler_diagnostics_on_explicit_null() -> None
             self.data = {
                 "boiler_status": {
                     "state": {
-                        "flow_temperature_c": 60.0,
+                        "flow_temperature": 60.0,
                         "central_heating_pump_active": False,
                     },
                     "diagnostics": {"heating_status_raw": 1},
@@ -425,16 +410,7 @@ def test_subscription_keeps_nested_boiler_diagnostics_on_explicit_null() -> None
 
     asyncio.run(
         subscriptions._handle_message(
-            {
-                "type": "next",
-                "payload": {
-                    "data": {
-                        "boiler_status_update": {
-                            "diagnostics": None,
-                        }
-                    }
-                },
-            },
+            subscription_message("boiler", {"diagnostics": None}),
             semantic_coordinator=None,
             energy_coordinator=None,
             boiler_coordinator=boiler,
@@ -443,7 +419,7 @@ def test_subscription_keeps_nested_boiler_diagnostics_on_explicit_null() -> None
     )
 
     assert boiler.data["boiler_status"]["diagnostics"]["heating_status_raw"] == 1
-    assert boiler.data["boiler_status"]["state"]["flow_temperature_c"] == 60.0
+    assert boiler.data["boiler_status"]["state"]["flow_temperature"] == 60.0
 
 
 def test_subscription_merges_sparse_zone_update_without_losing_config_or_list_entries() -> None:
@@ -484,17 +460,9 @@ def test_subscription_merges_sparse_zone_update_without_losing_config_or_list_en
 
     asyncio.run(
         subscriptions._handle_message(
-            {
-                "type": "next",
-                "payload": {
-                    "data": {
-                        "zone_update": {
-                            "id": "zone-1",
-                            "state": {"zone_room_temperature": 21.5},
-                        }
-                    }
-                },
-            },
+            subscription_message(
+                "zones", {"id": "zone-1", "state": {"zone_room_temperature": 21.5}}
+            ),
             semantic_coordinator=semantic,
             energy_coordinator=None,
             boiler_coordinator=None,
@@ -538,16 +506,7 @@ def test_subscription_merges_sparse_dhw_update_without_losing_config() -> None:
 
     asyncio.run(
         subscriptions._handle_message(
-            {
-                "type": "next",
-                "payload": {
-                    "data": {
-                        "dhw_update": {
-                            "state": {"dhw_temperature": 49.0},
-                        }
-                    }
-                },
-            },
+            subscription_message("dhw", {"state": {"dhw_temperature": 49.0}}),
             semantic_coordinator=semantic,
             energy_coordinator=None,
             boiler_coordinator=None,

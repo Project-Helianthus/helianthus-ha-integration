@@ -26,6 +26,8 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
+from .coordinator_ebusreg import call_ebus_member, ebus_member_keys
+from .graphql import GraphQLResponseError
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -42,16 +44,11 @@ _UNAVAILABLE_REASONS = frozenset({"TRANSPORT_DOWN", "UNKNOWN", "SESSION_BUSY"})
 _AVAILABLE_REASON = "AVAILABLE"
 _NOT_SUPPORTED_REASON = "NOT_SUPPORTED"
 
-QUERY_B503_STATE = """
-query VaillantB503State {
-  vaillant_capabilities {
-    vaillant_b503 {
-      reason
-    }
-  }
-  vaillant_errors {
-    first_active_error
-    slots
+CALL_B503_STATE = """
+mutation VaillantB503State($key: member_key_input!, $input: String) {
+  ebusreg_call(key: $key, input: $input) {
+    native
+    error
   }
 }
 """
@@ -122,7 +119,7 @@ class VaillantB503Coordinator:
     async def async_refresh_once(self) -> None:
         """Execute one poll and update lifecycle state."""
         try:
-            payload = await self._client.execute(QUERY_B503_STATE)
+            payload = await _read_b503_state(self._client)
         except Exception as exc:  # noqa: BLE001 — keep entity alive on transport errors
             _LOGGER.debug("B503 poll failed: %s", exc)
             # Treat transport failure as UNKNOWN — entity stays, state=unavailable.
@@ -281,6 +278,18 @@ async def async_setup_b503(
     async_add_entities([entity])
 
 
+async def _read_b503_state(client: Any) -> dict[str, Any]:
+    """Call the two B503 reads of the driver; a failure of either fails the poll."""
+    keys = await ebus_member_keys(client, "method")
+    state: dict[str, Any] = {}
+    for method in ("vaillant_capabilities", "vaillant_errors"):
+        result = await call_ebus_member(client, CALL_B503_STATE, keys.get(method), {})
+        if isinstance(result, dict) and result.get("error"):
+            raise GraphQLResponseError([result["error"]])
+        state[method] = result
+    return state
+
+
 def _extract_reason(payload: Any) -> str:
     if not isinstance(payload, dict):
         return "UNKNOWN"
@@ -351,8 +360,8 @@ class BoilerActiveErrorSensor(CoordinatorEntity, SensorEntity):
 
 __all__ = [
     "BoilerActiveErrorSensor",
+    "CALL_B503_STATE",
     "NOT_SUPPORTED_HYSTERESIS_POLLS",
-    "QUERY_B503_STATE",
     "VaillantB503Coordinator",
 ]
 

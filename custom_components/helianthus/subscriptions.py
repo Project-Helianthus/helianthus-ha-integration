@@ -9,94 +9,116 @@ from urllib.parse import urlparse, urlunparse
 
 import aiohttp
 
+from .coordinator_ebusreg import decode_native, ebus_member_keys, view_root_value
+from .graphql import GraphQLClient
+
 _LOGGER = logging.getLogger(__name__)
 
-SUBSCRIPTIONS = {
-    "zones": """
-    subscription {
-      zone_update {
-        id
-        name
-        state {
-          zone_room_temperature
-          zone_room_humidity
-          hvac_action
-          zone_special_function_mode
-          heating_demand_pct
-          zone_valve_position
-        }
-        config {
-          operating_mode
-          preset
-          target_temp_c
-          allowed_modes
-          circuit_type
-          associated_circuit
-          room_temperature_zone_mapping
-        }
-      }
-    }
-    """,
-    "dhw": """
-    subscription {
-      dhw_update {
-        state {
-          dhw_temperature
-          dhw_special_function_mode
-          heating_demand_pct
-        }
-        config {
-          dhw_operating_mode
-          preset
-          dhw_temperature_setpoint
-        }
-      }
-    }
-    """,
-    "energy": """
-    subscription {
-      energy_update {
-        gas { dhw { today yearly } climate { today yearly } }
-        electric { dhw { today yearly } climate { today yearly } }
-        solar { dhw { today yearly } climate { today yearly } }
-      }
-    }
-    """,
-    "boiler": """
-    subscription {
-      boiler_status_update {
-        state {
-          flow_temperature
-          return_temperature_c
-          central_heating_pump_active
-        }
-        diagnostics {
-          heating_status_raw
-        }
-      }
-    }
-    """,
-    "radio_devices": """
-    subscription {
-      radio_devices_update {
-        group
-        instance
-        slot_mode
-        device_connected
-        device_class_address
-        device_model
-        firmware_version
-        hardware_identifier
-        remote_control_address
-        device_paired
-        reception_strength
-        zone_assignment
-        room_temperature_c
-        room_humidity_pct
-      }
-    }
-    """,
+SUBSCRIPTION = """
+subscription EbusUpdates($key: member_key_input!) {
+  ebusreg_subscribe(key: $key) {
+    native
+  }
 }
+"""
+
+_ENERGY_CHANNEL = {
+    "dhw": dict.fromkeys(("today", "yearly")),
+    "climate": dict.fromkeys(("today", "yearly")),
+}
+
+# Per subscription: the driver's stream, the view root that its events repeat, and
+# the fields that the integration takes from an event.
+SUBSCRIPTIONS: dict[str, tuple[str, str, dict[str, Any]]] = {
+    "zones": ("zone_update", "zones", {
+        "id": None,
+        "name": None,
+        "state": dict.fromkeys((
+            "zone_room_temperature",
+            "zone_room_humidity",
+            "hvac_action",
+            "zone_special_function_mode",
+            "heating_demand_pct",
+            "zone_valve_position",
+        )),
+        "config": dict.fromkeys((
+            "operating_mode",
+            "preset",
+            "target_temp_c",
+            "allowed_modes",
+            "circuit_type",
+            "associated_circuit",
+            "room_temperature_zone_mapping",
+        )),
+    }),
+    "dhw": ("dhw_update", "dhw", {
+        "state": dict.fromkeys((
+            "dhw_temperature",
+            "dhw_special_function_mode",
+            "heating_demand_pct",
+        )),
+        "config": dict.fromkeys((
+            "dhw_operating_mode",
+            "preset",
+            "dhw_temperature_setpoint",
+        )),
+    }),
+    "energy": ("energy_update", "energy_totals", {
+        "gas": _ENERGY_CHANNEL,
+        "electric": _ENERGY_CHANNEL,
+        "solar": _ENERGY_CHANNEL,
+    }),
+    "boiler": ("boiler_status_update", "boiler_status", {
+        "state": dict.fromkeys((
+            "flow_temperature",
+            "return_temperature_c",
+            "central_heating_pump_active",
+        )),
+        "diagnostics": {"heating_status_raw": None},
+    }),
+    "radio_devices": ("radio_devices_update", "radio_devices", dict.fromkeys((
+        "group",
+        "instance",
+        "slot_mode",
+        "device_connected",
+        "device_class_address",
+        "device_model",
+        "firmware_version",
+        "hardware_identifier",
+        "remote_control_address",
+        "device_paired",
+        "reception_strength",
+        "zone_assignment",
+        "room_temperature_c",
+        "room_humidity_pct",
+    ))),
+}
+
+
+def _selected_fields(value: Any, fields: dict[str, Any] | None) -> Any:
+    if fields is None:
+        return value
+    if isinstance(value, list):
+        return [_selected_fields(item, fields) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        name: _selected_fields(value[name], nested)
+        for name, nested in fields.items()
+        if name in value
+    }
+
+
+def _stream_update(subscription: object, data: dict[str, Any]) -> dict[str, Any]:
+    """Return one stream event as the update that the consumers below read."""
+    if subscription not in SUBSCRIPTIONS or not isinstance(data.get("ebusreg_subscribe"), dict):
+        return {}
+    stream, root, fields = SUBSCRIPTIONS[subscription]
+    try:
+        event = decode_native(data["ebusreg_subscribe"].get("native"))
+    except ValueError:
+        return {}
+    return {stream: view_root_value(root, _selected_fields(event, fields))}
 
 
 def _to_ws_url(url: str) -> str:
@@ -162,6 +184,7 @@ async def start_subscriptions(
     return asyncio.create_task(
         _subscription_loop(
             session,
+            GraphQLClient(session=session, url=url),
             ws_url,
             semantic_coordinator,
             energy_coordinator,
@@ -173,6 +196,7 @@ async def start_subscriptions(
 
 async def _subscription_loop(
     session: aiohttp.ClientSession,
+    client: GraphQLClient,
     ws_url: str,
     semantic_coordinator,
     energy_coordinator,
@@ -180,22 +204,24 @@ async def _subscription_loop(
     radio_coordinator,
 ) -> None:
     try:
+        keys = await ebus_member_keys(client, "stream")
         async with session.ws_connect(ws_url, protocols=["graphql-transport-ws"]) as ws:
             await ws.send_json({"type": "connection_init"})
             await _wait_for_ack(ws)
 
-            subscriptions = {
-                "zones": SUBSCRIPTIONS["zones"],
-                "dhw": SUBSCRIPTIONS["dhw"],
-                "energy": SUBSCRIPTIONS["energy"],
-            }
+            subscriptions = ["zones", "dhw", "energy"]
             if boiler_coordinator is not None:
-                subscriptions["boiler"] = SUBSCRIPTIONS["boiler"]
+                subscriptions.append("boiler")
             if radio_coordinator is not None:
-                subscriptions["radio_devices"] = SUBSCRIPTIONS["radio_devices"]
+                subscriptions.append("radio_devices")
 
-            for key, query in subscriptions.items():
-                await ws.send_json({"id": key, "type": "subscribe", "payload": {"query": query}})
+            for name in subscriptions:
+                key = keys.get(SUBSCRIPTIONS[name][0])
+                if key is None:
+                    _LOGGER.warning("Helianthus gateway serves no eBUS stream for %s", name)
+                    continue
+                payload = {"query": SUBSCRIPTION, "variables": {"key": key}}
+                await ws.send_json({"id": name, "type": "subscribe", "payload": payload})
 
             async for msg in ws:
                 if msg.type == aiohttp.WSMsgType.TEXT:
@@ -240,6 +266,7 @@ async def _handle_message(
     data = payload.get("data")
     if not isinstance(data, dict):
         return
+    data = _stream_update(message.get("id"), data)
 
     if "zone_update" in data:
         zone = data.get("zone_update")

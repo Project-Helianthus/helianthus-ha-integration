@@ -12,6 +12,9 @@ import types
 
 import pytest
 
+from ebusreg_fixtures import native, subscription_message
+from custom_components.helianthus import graphql as _graphql  # noqa: F401  imported with the real aiohttp
+
 
 @pytest.fixture
 def handler(monkeypatch):
@@ -22,7 +25,7 @@ def handler(monkeypatch):
             Path(__file__).resolve().parents[1]
             / "custom_components/helianthus/subscriptions.py"
         )
-        spec = importlib.util.spec_from_file_location("routing_subscriptions", path)
+        spec = importlib.util.spec_from_file_location("custom_components.helianthus._routing_subscriptions", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     return module._handle_message
@@ -72,17 +75,17 @@ def _consumers(hook=False):
     )
 
 
-def _frame():
-    return {
-        "type": "next",
-        "payload": {
-            "data": {
-                "dhw_update": {"state": {"dhw_temperature": 48.0}},
-                "energy_update": {"electric": {"climate": {"today": 3.5, "yearly": 80.0}}},
-                "boiler_status_update": {"state": {"flow_temperature": 62.0}},
-            }
-        },
-    }
+def _frames(
+    dhw={"state": {"dhw_temperature": 48.0}},  # noqa: B006  read only
+    energy={"electric": {"climate": {"today": 3.5, "yearly": 80.0}}},  # noqa: B006  read only
+    boiler={"state": {"flow_temperature": 62.0}},  # noqa: B006  read only
+):
+    """One frame per stream, as the gateway sends them."""
+    return [
+        subscription_message("dhw", dhw),
+        subscription_message("energy", energy),
+        subscription_message("boiler", boiler),
+    ]
 
 
 def _expected():
@@ -105,16 +108,17 @@ def _expected():
     )
 
 
-def _send(handler, message, consumers):
-    asyncio.run(handler(message, *consumers, radio_coordinator=None))
+def _send(handler, messages, consumers):
+    for message in messages:
+        asyncio.run(handler(message, *consumers, radio_coordinator=None))
 
 
 @pytest.mark.parametrize("hook", [False, True], ids=["fallback", "dhw-hook"])
-def test_combined_frame_routes_each_complete_payload_once(handler, hook):
+def test_stream_frames_route_each_complete_payload_once(handler, hook):
     consumers = _consumers(hook)
-    frame = _frame()
-    original = deepcopy(frame)
-    _send(handler, frame, consumers)
+    frames = _frames()
+    original = deepcopy(frames)
+    _send(handler, frames, consumers)
 
     semantic, energy, boiler = consumers
     expected_semantic, expected_energy, expected_boiler = _expected()
@@ -126,15 +130,15 @@ def test_combined_frame_routes_each_complete_payload_once(handler, hook):
         assert semantic.updates == [expected_semantic]
     assert energy.updates == [expected_energy]
     assert boiler.updates == [expected_boiler]
-    assert frame == original
+    assert frames == original
 
 
 @pytest.mark.parametrize("present", list(product([False, True], repeat=3)))
-def test_combined_frame_tolerates_each_absent_consumer(handler, present):
+def test_stream_frames_tolerate_each_absent_consumer(handler, present):
     spies = _consumers()
     consumers = tuple(spy if enabled else None for spy, enabled in zip(spies, present))
     before = [deepcopy(spy.data) for spy in spies]
-    _send(handler, _frame(), consumers)
+    _send(handler, _frames(), consumers)
 
     for spy, enabled, initial, expected in zip(spies, present, before, _expected()):
         assert spy.updates == ([expected] if enabled else [])
@@ -142,31 +146,50 @@ def test_combined_frame_tolerates_each_absent_consumer(handler, present):
 
 
 def _ignored_envelopes():
-    data = _frame()["payload"]
+    frame = _frames()[0]
+    data = frame["payload"]
+    event = data["data"]["ebusreg_subscribe"]["native"]
+    dhw = {"id": "dhw", "type": "next"}
     return [
-        pytest.param({"type": kind, "payload": deepcopy(data)}, id=f"type-{kind}")
+        pytest.param({"id": "dhw", "type": kind, "payload": deepcopy(data)}, id=f"type-{kind}")
         for kind in ("error", "complete", "ping", "connection_ack", "subscribe")
     ] + [
-        pytest.param({"payload": deepcopy(data)}, id="missing-type"),
-        pytest.param({"type": "next"}, id="missing-payload"),
-        pytest.param({"type": "next", "payload": {}}, id="missing-data"),
-        pytest.param({"type": "next", "payload": {"data": {}}}, id="empty-data"),
+        pytest.param({"id": "dhw", "payload": deepcopy(data)}, id="missing-type"),
+        pytest.param({"type": "next", "payload": deepcopy(data)}, id="missing-id"),
+        pytest.param({**dhw, "id": "dhw_update", "payload": deepcopy(data)}, id="unknown-id"),
+        pytest.param(dhw, id="missing-payload"),
+        pytest.param({**dhw, "payload": {}}, id="missing-data"),
+        pytest.param({**dhw, "payload": {"data": {}}}, id="empty-data"),
+        pytest.param(
+            {**dhw, "payload": {"data": {"dhw_update": {"state": {"dhw_temperature": 1.0}}}}},
+            id="former-root",
+        ),
     ] + [
-        pytest.param({"type": "next", "payload": value}, id=f"payload-{label}")
+        pytest.param({**dhw, "payload": value}, id=f"payload-{label}")
         for label, value in (("null", None), ("list", []), ("text", "invalid"), ("number", 7))
     ] + [
-        pytest.param({"type": "next", "payload": {"data": value}}, id=f"data-{label}")
+        pytest.param({**dhw, "payload": {"data": value}}, id=f"data-{label}")
         for label, value in (("null", None), ("list", []), ("text", "invalid"), ("number", 7))
+    ] + [
+        pytest.param({**dhw, "payload": {"data": {"ebusreg_subscribe": value}}}, id=f"event-{label}")
+        for label, value in (
+            ("null", None),
+            ("text", event),
+            ("missing-native", {}),
+            ("null-native", {"native": None}),
+            ("not-base64", {"native": "%" + event}),
+            ("not-json", {"native": native(None)[:-4] + "bm8="}),
+        )
     ]
 
 
 @pytest.mark.parametrize("message", _ignored_envelopes())
 def test_ignored_envelopes_make_no_calls_or_state_changes(handler, message):
     consumers = _consumers()
-    _send(handler, _frame(), consumers)
+    _send(handler, _frames(), consumers)
     before = [(deepcopy(spy.data), deepcopy(spy.updates)) for spy in consumers]
 
-    _send(handler, message, consumers)
+    _send(handler, [message], consumers)
 
     for spy, (data, updates) in zip(consumers, before):
         assert spy.data == data
@@ -178,15 +201,7 @@ def test_ignored_envelopes_make_no_calls_or_state_changes(handler, message):
 def test_invalid_domain_payloads_do_not_notify_any_consumer(handler, invalid):
     consumers = _consumers()
     before = [deepcopy(spy.data) for spy in consumers]
-    _send(
-        handler,
-        {"type": "next", "payload": {"data": {
-            "dhw_update": invalid,
-            "energy_update": invalid,
-            "boiler_status_update": invalid,
-        }}},
-        consumers,
-    )
+    _send(handler, _frames(invalid, invalid, invalid), consumers)
     for spy, initial in zip(consumers, before):
         assert spy.updates == []
         assert spy.data == initial
@@ -197,15 +212,7 @@ def test_explicit_dhw_null_routes_to_hook_or_clears_fallback_dhw(handler, hook):
     semantic, energy, boiler = consumers = _consumers(hook)
     before_energy = deepcopy(energy.data)
     before_boiler = deepcopy(boiler.data)
-    _send(
-        handler,
-        {"type": "next", "payload": {"data": {
-            "dhw_update": None,
-            "energy_update": None,
-            "boiler_status_update": None,
-        }}},
-        consumers,
-    )
+    _send(handler, _frames(None, None, None), consumers)
 
     if hook:
         # The coordinator owns transient-gap retention; this spy checks routing only.
@@ -224,14 +231,14 @@ def test_explicit_dhw_null_routes_to_hook_or_clears_fallback_dhw(handler, hook):
 @pytest.mark.parametrize("hook", [False, True], ids=["fallback", "dhw-hook"])
 def test_nested_null_preserves_last_known_dhw_and_boiler_values(handler, hook):
     semantic, energy, boiler = consumers = _consumers(hook)
-    _send(handler, _frame(), consumers)
+    _send(handler, _frames(), consumers)
     _send(
         handler,
-        {"type": "next", "payload": {"data": {
-            "dhw_update": {"state": {"dhw_temperature": None}, "config": None},
-            "energy_update": None,
-            "boiler_status_update": {"state": {"flow_temperature": None}, "diagnostics": None},
-        }}},
+        _frames(
+            {"state": {"dhw_temperature": None}, "config": None},
+            None,
+            {"state": {"flow_temperature": None}, "diagnostics": None},
+        ),
         consumers,
     )
 

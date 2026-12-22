@@ -11,6 +11,7 @@ import types
 
 import pytest
 
+from ebusreg_fixtures import EbusListingClient, call_reply, member_call
 from runtime_fixtures import attach_runtime
 
 def _ensure_homeassistant_stubs() -> None:
@@ -208,13 +209,15 @@ class _FakeEntry:
         attach_runtime(self, runtime_fields)
 
 
-class _FakeClient:
+class _FakeClient(EbusListingClient):
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
     async def mutation(self, query: str, variables: dict):  # noqa: ANN201
-        self.calls.append({"query": query, "variables": variables})
-        return {"invoke": {"ok": True, "error": None}}
+        method, arguments = member_call(query, variables)
+        assert method == "invoke"
+        self.calls.append({"query": query, "variables": arguments})
+        return call_reply({"ok": True, "error": None})
 
 
 def _make_entity(
@@ -496,13 +499,10 @@ def test_effective_setpoint_register_is_not_writable() -> None:
 
 class _RefusingClient(_FakeClient):
     async def mutation(self, query: str, variables: dict):  # noqa: ANN201
-        self.calls.append({"query": query, "variables": variables})
-        return {
-            "invoke": {
-                "ok": False,
-                "error": {"message": "refused", "code": "NACK", "category": "PROTOCOL"},
-            }
-        }
+        self.calls.append({"query": query, "variables": member_call(query, variables)[1]})
+        return call_reply(
+            {"ok": False, "error": {"message": "refused", "code": "NACK", "category": "PROTOCOL"}}
+        )
 
 
 def test_refused_manual_setpoint_write_reports_error_and_target_follows_read_back() -> None:

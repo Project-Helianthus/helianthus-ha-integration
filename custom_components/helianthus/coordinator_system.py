@@ -10,37 +10,40 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .coordinator import is_missing_field_error as _is_missing_field_error
 from .coordinator_availability import recorded_query_offered
+from .coordinator_ebusreg import ebus_data_absent, lift_ebus_view
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
 
 
 QUERY_SYSTEM = """
 query System {
-  system {
-    state {
-      water_pressure
-      flow_temperature
-      outdoor_temperature
-      outdoor_temperature_daily_average
-      maintenance_active
-      dhw_cylinder_top_temperature
-      dhw_cylinder_bottom_temperature
-    }
-    config {
-      adaptive_heating_curve_enabled
-      heating_outdoor_bivalence_temperature_limit
-      dhw_outdoor_bivalence_temperature_limit
-      dhw_outdoor_bivalence_temperature_limit_bound {
-        min_c
-        max_c
-        source
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    system {
+      state {
+        water_pressure
+        flow_temperature
+        outdoor_temperature
+        outdoor_temperature_daily_average
+        maintenance_active
+        dhw_cylinder_top_temperature
+        dhw_cylinder_bottom_temperature
       }
-      heating_flow_temperature_setpoint_maximum_at_heat_pump_fault
-      dhw_flow_temperature_setpoint_maximum
-      room_humidity_limit_maximum
-    }
-    properties {
-      hydraulic_scheme_code
-      functional_module_configuration_code
+      config {
+        adaptive_heating_curve_enabled
+        heating_outdoor_bivalence_temperature_limit
+        dhw_outdoor_bivalence_temperature_limit
+        dhw_outdoor_bivalence_temperature_limit_bound {
+          min_c
+          max_c
+          source
+        }
+        heating_flow_temperature_setpoint_maximum_at_heat_pump_fault
+        dhw_flow_temperature_setpoint_maximum
+        room_humidity_limit_maximum
+      }
+      properties {
+        hydraulic_scheme_code
+        functional_module_configuration_code
+      }
     }
   }
 }
@@ -48,9 +51,11 @@ query System {
 
 QUERY_SYSTEM_GATEWAY_METADATA = """
 query SystemGatewayMetadata {
-  system {
-    gateway_brand
-    gateway_vendor
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    system {
+      gateway_brand
+      gateway_vendor
+    }
   }
 }
 """
@@ -58,11 +63,13 @@ query SystemGatewayMetadata {
 
 QUERY_SYSTEM_INSTALLER = """
 query SystemInstaller {
-  system {
-    config {
-      maintenance_date
-      installer_name
-      installer_phone_number
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    system {
+      config {
+        maintenance_date
+        installer_name
+        installer_phone_number
+      }
     }
   }
 }
@@ -70,9 +77,11 @@ query SystemInstaller {
 
 QUERY_SYSTEM_SENSITIVE = """
 query SystemSensitive {
-  system {
-    config {
-      installer_access_code
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    system {
+      config {
+        installer_access_code
+      }
     }
   }
 }
@@ -157,9 +166,11 @@ class HelianthusSystemCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
-            payload = await self._client.execute(QUERY_SYSTEM)
+            payload = lift_ebus_view(await self._client.execute(QUERY_SYSTEM))
         except GraphQLResponseError as exc:
             if _is_missing_field_error(exc.errors, _SYSTEM_ABSENT_FIELDS):
+                return _empty_system()
+            if await ebus_data_absent(self, _empty_system()):
                 return _empty_system()
             raise UpdateFailed(str(exc)) from exc
         except GraphQLClientError as exc:
@@ -177,7 +188,7 @@ class HelianthusSystemCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self._offered(QUERY_SYSTEM_GATEWAY_METADATA):
             return
         try:
-            payload = await self._client.execute(QUERY_SYSTEM_GATEWAY_METADATA)
+            payload = lift_ebus_view(await self._client.execute(QUERY_SYSTEM_GATEWAY_METADATA))
         except GraphQLClientError:
             return
         system = payload.get("system") if isinstance(payload, dict) else None
@@ -193,7 +204,7 @@ class HelianthusSystemCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self._offered(document):
             return
         try:
-            payload = await self._client.execute(document)
+            payload = lift_ebus_view(await self._client.execute(document))
         except GraphQLClientError:
             return
         system = payload.get("system") if isinstance(payload, dict) else None

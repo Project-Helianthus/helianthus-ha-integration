@@ -9,34 +9,37 @@ from typing import Any
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .coordinator_availability import recorded_document_absent
+from .coordinator_ebusreg import lift_ebus_view
 from .gateway_capabilities import GatewayCapabilities
 from .graphql import GraphQLClient, GraphQLClientError
 
 
 QUERY_SCHEDULES = """
 query Schedules {
-  schedules {
-    programs {
-      zone
-      hc
-      config {
-        max_slots
-        time_resolution
-        min_duration
-        has_temperature
-        temp_slots
-        min_temp_c
-        max_temp_c
-      }
-      slots_used
-      days {
-        weekday
-        slots {
-          start_hour
-          start_minute
-          end_hour
-          end_minute
-          temperature_c
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    schedules {
+      programs {
+        zone
+        hc
+        config {
+          max_slots
+          time_resolution
+          min_duration
+          has_temperature
+          temp_slots
+          min_temp_c
+          max_temp_c
+        }
+        slots_used
+        days {
+          weekday
+          slots {
+            start_hour
+            start_minute
+            end_hour
+            end_minute
+            temperature_c
+          }
         }
       }
     }
@@ -71,7 +74,7 @@ class HelianthusScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return empty
 
         try:
-            payload = await self._client.execute(QUERY_SCHEDULES)
+            payload = lift_ebus_view(await self._client.execute(QUERY_SCHEDULES))
         except GraphQLClientError as exc:
             raise UpdateFailed(str(exc)) from exc
 

@@ -11,6 +11,8 @@ import types
 
 import pytest
 
+from ebusreg_fixtures import EbusListingClient, call_reply, member_call, view_response
+
 
 @pytest.fixture
 def modules(monkeypatch):
@@ -80,14 +82,12 @@ class _Coordinator:
         self.refresh_requests += 1
 
 
-class _Client:
+class _Client(EbusListingClient):
     def __init__(self, actions=(), mutation_result=None):
         self.actions = list(actions)
         self.calls = []
         self.writes = []
-        self.mutation_result = mutation_result or {
-            "set_system_config": {"success": True, "error": None}
-        }
+        self.mutation_result = mutation_result or {"success": True, "error": None}
 
     async def execute(self, query):
         self.calls.append(query)
@@ -96,11 +96,13 @@ class _Client:
         assert query == expected
         if isinstance(action, Exception):
             raise action
-        return deepcopy(action)
+        return view_response(query, deepcopy(action))
 
     async def mutation(self, query, variables):
-        self.writes.append((query, variables))
-        return self.mutation_result
+        method, arguments = member_call(query, variables)
+        assert method == "set_system_config"
+        self.writes.append((query, arguments))
+        return call_reply(self.mutation_result)
 
 
 def _bound(minimum=-20, maximum=20, source="controller_profile"):
@@ -235,9 +237,9 @@ def test_refresh_uses_same_snapshot_for_limits_and_writes(modules):
             with pytest.raises(modules.number.HomeAssistantError, match="outside allowed range"):
                 _set(number, value)
         # Writes remain subject to the existing gateway result/readback path.
-        writer.mutation_result = {"set_system_config": {
+        writer.mutation_result = {
             "success": False, "error": "Synthetic gateway admission/readback refusal",
-        }}
+        }
         with pytest.raises(modules.number.HomeAssistantError, match="gateway admission/readback refusal"):
             _set(number, maximum)
 

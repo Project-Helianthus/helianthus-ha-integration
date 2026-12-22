@@ -10,6 +10,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import RADIO_STALE_GRACE_CYCLES
 from .coordinator_availability import recorded_document_absent
+from .coordinator_ebusreg import lift_ebus_view
 from .coordinator_merge import (
     build_radio_zone_candidates as _build_radio_zone_candidates,
     is_active_radio_device as _is_active_radio_device,
@@ -22,21 +23,23 @@ from .graphql import GraphQLClient, GraphQLClientError
 
 QUERY_RADIO_DEVICES = """
 query RadioDevices {
-  radio_devices {
-    group
-    instance
-    slot_mode
-    device_connected
-    device_class_address
-    device_model
-    firmware_version
-    hardware_identifier
-    remote_control_address
-    device_paired
-    reception_strength
-    zone_assignment
-    room_temperature_c
-    room_humidity_pct
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    radio_devices {
+      group
+      instance
+      slot_mode
+      device_connected
+      device_class_address
+      device_model
+      firmware_version
+      hardware_identifier
+      remote_control_address
+      device_paired
+      reception_strength
+      zone_assignment
+      room_temperature_c
+      room_humidity_pct
+    }
   }
 }
 """
@@ -68,7 +71,7 @@ class HelianthusRadioDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if recorded_document_absent(self, "radio", QUERY_RADIO_DEVICES):
             return self._empty_inventory()
         try:
-            payload = await self._client.execute(QUERY_RADIO_DEVICES)
+            payload = lift_ebus_view(await self._client.execute(QUERY_RADIO_DEVICES))
         except GraphQLClientError as exc:
             raise UpdateFailed(str(exc)) from exc
 

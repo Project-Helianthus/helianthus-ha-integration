@@ -12,8 +12,10 @@ import time
 
 import pytest
 
+from ebusreg_fixtures import view_response
 from custom_components.helianthus import admission
 from scripts import smoke_profile
+from test_graphql_document_contract import _schema, parse, validate
 
 
 class FakeExecutor:
@@ -22,6 +24,13 @@ class FakeExecutor:
         self.calls: list[str] = []
 
     def __call__(self, query: str) -> dict:
+        """Answer as the gateway does: the driver roots inside the query view."""
+        response = self.respond(query)
+        if "data" not in response:
+            return response
+        return {**response, "data": view_response(query, response["data"])}
+
+    def respond(self, query: str) -> dict:
         operation = self._operation_name(query)
         self.calls.append(operation)
         response = self.responses[operation]
@@ -137,9 +146,9 @@ def _startup_responses(*, regulator: bool = True) -> dict[str, dict]:
     responses["StartupStatus"] = {
         "data": {
             "vaillant_regulator_capability": "PRESENT" if regulator else "NONE",
-            "busSummary": {
+            "bus_summary": {
                 "status": {
-                    "transportClass": "ebusd-tcp",
+                    "transport_class": "ebusd-tcp",
                     "bus_admission": {
                         "source_selection": {
                             "state": "active",
@@ -171,14 +180,14 @@ class StartupStatusTimelineExecutor(FakeExecutor):
         super().__init__(_startup_responses())
         self.statuses = statuses
 
-    def __call__(self, query: str) -> dict:
+    def respond(self, query: str) -> dict:
         if self._operation_name(query) == "StartupStatus":
             self.calls.append("StartupStatus")
             status = self.statuses.pop(0)
             if isinstance(status, Exception):
                 raise status
             return status
-        return super().__call__(query)
+        return super().respond(query)
 
 
 def _run_v2(responses: dict[str, dict | Exception]) -> smoke_profile.StartupSpotcheckResult:
@@ -331,11 +340,11 @@ def test_startup_admission_classifies_static_and_join_paths() -> None:
     static = _startup_responses()["StartupStatus"]["data"]
     assert smoke_profile._trusted_startup_admission(static)[0] is True
     joined = _startup_responses()["StartupStatus"]["data"]
-    joined["busSummary"]["status"]["transportClass"] = "enh"
+    joined["bus_summary"]["status"]["transport_class"] = "enh"
     assert smoke_profile._trusted_startup_admission(joined)[0] is True
-    joined["busSummary"]["status"]["bus_admission"]["source_selection"]["retryable"] = True
+    joined["bus_summary"]["status"]["bus_admission"]["source_selection"]["retryable"] = True
     assert smoke_profile._trusted_startup_admission(joined)[0] is False
-    joined["busSummary"]["status"]["transportClass"] = "blind"
+    joined["bus_summary"]["status"]["transport_class"] = "blind"
     assert "transport_class=blind" in smoke_profile._trusted_startup_admission(joined)[2]
 
 
@@ -347,12 +356,12 @@ def test_startup_v2_phase_b_schema_error_is_fail_semantic() -> None:
             super().__init__(responses)
             self.startup_calls = 0
 
-        def __call__(self, query: str) -> dict:
+        def respond(self, query: str) -> dict:
             if self._operation_name(query) == "StartupStatus":
                 self.startup_calls += 1
                 if self.startup_calls > 1:
-                    return {"errors": [{"message": 'Cannot query field "busSummary" on type "Query".'}]}
-            return super().__call__(query)
+                    return {"errors": [{"message": 'Cannot query field "bus_summary" on type "ebusreg_query".'}]}
+            return super().respond(query)
 
     result = _run_v2_with_executor(PhaseBSchemaExecutor())
 
@@ -425,14 +434,14 @@ def test_startup_v2_phase_b_missing_service_status_fails_closed() -> None:
             super().__init__(responses)
             self.startup_calls = 0
 
-        def __call__(self, query: str) -> dict:
+        def respond(self, query: str) -> dict:
             if self._operation_name(query) == "StartupStatus":
                 self.startup_calls += 1
                 if self.startup_calls > 1:
                     payload = _startup_responses()["StartupStatus"]
                     payload["data"].pop("adapter_status")
                     return payload
-            return super().__call__(query)
+            return super().respond(query)
 
     result = _run_v2_with_executor(MissingPhaseBServiceExecutor())
 
@@ -444,7 +453,7 @@ def test_startup_v2_phase_b_missing_service_status_fails_closed() -> None:
 def test_startup_v2_uses_legacy_status_query_for_the_full_phase_b_window() -> None:
     responses = _startup_responses(regulator=False)
     responses["StartupStatus"] = {
-        "errors": [{"message": 'Cannot query field "vaillant_regulator_capability" on type "Query".'}]
+        "errors": [{"message": 'Cannot query field "vaillant_regulator_capability" on type "ebusreg_query".'}]
     }
     responses["StartupStatusLegacy"] = _startup_responses(regulator=False)["StartupStatus"]
     executor = FakeExecutor(responses)
@@ -456,10 +465,58 @@ def test_startup_v2_uses_legacy_status_query_for_the_full_phase_b_window() -> No
     assert executor.calls.count("StartupStatusLegacy") == 4
 
 
+@pytest.mark.parametrize("operation", ["StartupStatus", "StartupStatusLegacy"])
+def test_startup_documents_are_valid_and_read_the_namespaced_status(operation: str) -> None:
+    """Varied: the two startup documents.
+
+    A selection that the recorded schema does not serve, a status read beside the query view
+    instead of inside it, or a lost admission fails the case.
+    """
+    document = {
+        "StartupStatus": smoke_profile.QUERY_STARTUP_STATUS,
+        "StartupStatusLegacy": smoke_profile.QUERY_STARTUP_STATUS_LEGACY,
+    }[operation]
+    assert validate(parse(document), _schema()) == []
+
+    status = _startup_responses()["StartupStatus"]["data"]
+    view = {"bus_summary": status["bus_summary"]}
+    if operation == "StartupStatus":
+        view["vaillant_regulator_capability"] = "PRESENT"
+    namespaced = {"data": {
+        "ebusreg_view_ebusreg_query": view,
+        "daemon_status": status["daemon_status"],
+        "adapter_status": status["adapter_status"],
+    }}
+
+    class NamespacedExecutor(FakeExecutor):
+        def __call__(self, query: str) -> dict:
+            if self._operation_name(query) == operation:
+                self.calls.append(operation)
+                assert query == document
+                return namespaced
+            if self._operation_name(query) == "StartupStatus":
+                message = 'Cannot query field "vaillant_regulator_capability" on type "ebusreg_query".'
+                return {"errors": [{"message": message}]}
+            return super().__call__(query)
+
+    executor = NamespacedExecutor(_startup_responses())
+    result = _run_v2_with_executor(executor)
+
+    admission = next(check for check in result.phase_a if check.name == "service_admission")
+    assert admission.ok is True, admission.details
+    assert result.phase_b.ok is True, result.phase_b.details
+    assert "schema" not in json.dumps(result.to_dict())
+    assert result.verdict is (
+        smoke_profile.StartupVerdict.OK if operation == "StartupStatus"
+        else smoke_profile.StartupVerdict.WARN_NO_REGULATOR
+    )
+    assert executor.calls.count(operation) == 4
+
+
 def test_startup_v2_legacy_phase_b_schema_error_is_fail_semantic() -> None:
     responses = _startup_responses(regulator=False)
     responses["StartupStatus"] = {
-        "errors": [{"message": 'Cannot query field "vaillant_regulator_capability" on type "Query".'}]
+        "errors": [{"message": 'Cannot query field "vaillant_regulator_capability" on type "ebusreg_query".'}]
     }
 
     class LegacyPhaseBSchemaExecutor(FakeExecutor):
@@ -467,13 +524,13 @@ def test_startup_v2_legacy_phase_b_schema_error_is_fail_semantic() -> None:
             super().__init__(responses)
             self.legacy_calls = 0
 
-        def __call__(self, query: str) -> dict:
+        def respond(self, query: str) -> dict:
             if self._operation_name(query) == "StartupStatusLegacy":
                 self.legacy_calls += 1
                 if self.legacy_calls > 1:
-                    return {"errors": [{"message": 'Cannot query field "busSummary" on type "Query".'}]}
+                    return {"errors": [{"message": 'Cannot query field "bus_summary" on type "ebusreg_query".'}]}
                 return _startup_responses(regulator=False)["StartupStatus"]
-            return super().__call__(query)
+            return super().respond(query)
 
     result = _run_v2_with_executor(LegacyPhaseBSchemaExecutor())
 
@@ -483,7 +540,7 @@ def test_startup_v2_legacy_phase_b_schema_error_is_fail_semantic() -> None:
 
 def test_startup_static_admission_rejects_retry_and_failure_evidence() -> None:
     static = _startup_responses()["StartupStatus"]["data"]
-    source = static["busSummary"]["status"]["bus_admission"]["source_selection"]
+    source = static["bus_summary"]["status"]["bus_admission"]["source_selection"]
     source["outcome"] = "all_candidates_failed"
     source["retryable"] = True
     source["failed_source"] = 17
@@ -511,7 +568,7 @@ def test_startup_static_admission_reuses_canonical_outcome_predicate() -> None:
     for outcome in (None, "all_candidates_failed"):
         responses = _startup_responses()
         payload = responses["StartupStatus"]["data"]
-        source_selection = payload["busSummary"]["status"]["bus_admission"]["source_selection"]
+        source_selection = payload["bus_summary"]["status"]["bus_admission"]["source_selection"]
         source_selection["outcome"] = outcome
         source_selection.pop("active_probe")
 
@@ -529,8 +586,8 @@ def test_startup_static_admission_reuses_canonical_outcome_predicate() -> None:
 
 def test_startup_admission_accepts_future_transport_when_canonical_state_is_trusted() -> None:
     payload = _startup_responses()["StartupStatus"]["data"]
-    source_selection = payload["busSummary"]["status"]["bus_admission"]["source_selection"]
-    payload["busSummary"]["status"]["transportClass"] = "future-public-transport"
+    source_selection = payload["bus_summary"]["status"]["bus_admission"]["source_selection"]
+    payload["bus_summary"]["status"]["transport_class"] = "future-public-transport"
 
     assert admission.normalize_source_selection(source_selection)["trusted"] is True
     assert smoke_profile._trusted_startup_admission(payload)[0] is True
@@ -539,10 +596,10 @@ def test_startup_admission_accepts_future_transport_when_canonical_state_is_trus
 
     for field, value in (("outcome", "all_candidates_failed"), ("selected_source", 256)):
         rejected = _startup_responses()["StartupStatus"]["data"]
-        rejected["busSummary"]["status"]["transportClass"] = "future-public-transport"
-        rejected["busSummary"]["status"]["bus_admission"]["source_selection"][field] = value
+        rejected["bus_summary"]["status"]["transport_class"] = "future-public-transport"
+        rejected["bus_summary"]["status"]["bus_admission"]["source_selection"][field] = value
         assert admission.normalize_source_selection(
-            rejected["busSummary"]["status"]["bus_admission"]["source_selection"]
+            rejected["bus_summary"]["status"]["bus_admission"]["source_selection"]
         )["trusted"] is False
         assert smoke_profile._trusted_startup_admission(rejected)[0] is False
 
@@ -595,7 +652,7 @@ def test_startup_v2_runs_requested_dual_topology_checks() -> None:
 def test_startup_admission_rejects_noncanonical_source_values() -> None:
     for source, trusted in ((255, True), (256, False), (-1, False), (True, False), ("16", False), (None, False)):
         payload = _startup_responses()["StartupStatus"]["data"]
-        payload["busSummary"]["status"]["bus_admission"]["source_selection"]["selected_source"] = source
+        payload["bus_summary"]["status"]["bus_admission"]["source_selection"]["selected_source"] = source
         assert smoke_profile._trusted_startup_admission(payload)[0] is trusted
 
 
@@ -1407,8 +1464,8 @@ def test_startup_v2_hard_deadline_after_inflight_operation() -> None:
     responses = _startup_responses()
 
     class AdvancingExecutor(FakeExecutor):
-        def __call__(self, query: str) -> dict:
-            result = super().__call__(query)
+        def respond(self, query: str) -> dict:
+            result = super().respond(query)
             if self._operation_name(query) == "StartupStatus":
                 clock.value += 6
             return result
@@ -1428,7 +1485,7 @@ def test_startup_v2_resets_stability_on_source_flip_then_recovers() -> None:
 
     def status(source: int) -> dict:
         payload = _startup_responses()["StartupStatus"]
-        payload["data"]["busSummary"]["status"]["bus_admission"]["source_selection"]["selected_source"] = source
+        payload["data"]["bus_summary"]["status"]["bus_admission"]["source_selection"]["selected_source"] = source
         return payload
 
     class SequencedExecutor(FakeExecutor):
@@ -1436,11 +1493,11 @@ def test_startup_v2_resets_stability_on_source_flip_then_recovers() -> None:
             super().__init__(responses)
             self.statuses = [status(16), status(16), status(17), status(17), status(17)]
 
-        def __call__(self, query: str) -> dict:
+        def respond(self, query: str) -> dict:
             if self._operation_name(query) == "StartupStatus":
                 self.calls.append("StartupStatus")
                 return self.statuses.pop(0)
-            return super().__call__(query)
+            return super().respond(query)
 
     result = smoke_profile.run_startup_spotcheck_v2(
         "http://127.0.0.1:8080/graphql", executor=SequencedExecutor(),
@@ -1454,8 +1511,8 @@ def test_startup_v2_resets_stability_on_source_flip_then_recovers() -> None:
 def test_startup_v2_fails_at_exact_absolute_bound_without_stability() -> None:
     clock = FakeClock()
     responses = _startup_responses()
-    responses["StartupStatus"]["data"]["busSummary"]["status"]["transportClass"] = "enh"
-    responses["StartupStatus"]["data"]["busSummary"]["status"]["bus_admission"]["source_selection"]["retryable"] = True
+    responses["StartupStatus"]["data"]["bus_summary"]["status"]["transport_class"] = "enh"
+    responses["StartupStatus"]["data"]["bus_summary"]["status"]["bus_admission"]["source_selection"]["retryable"] = True
     result = smoke_profile.run_startup_spotcheck_v2(
         "http://127.0.0.1:8080/graphql", executor=FakeExecutor(responses),
         phase_b_target_seconds=2, phase_b_absolute_timeout_seconds=3,
@@ -1474,13 +1531,13 @@ def test_startup_v2_returns_at_bound_when_phase_b_executor_blocks() -> None:
             super().__init__(responses)
             self.startup_calls = 0
 
-        def __call__(self, query: str) -> dict:
+        def respond(self, query: str) -> dict:
             if self._operation_name(query) == "StartupStatus":
                 self.startup_calls += 1
                 if self.startup_calls > 1:
                     time.sleep(0.15)
                 return responses["StartupStatus"]
-            return super().__call__(query)
+            return super().respond(query)
 
     started = time.monotonic()
     result = smoke_profile.run_startup_spotcheck_v2(

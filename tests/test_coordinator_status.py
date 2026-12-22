@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from ebusreg_fixtures import EbusListingClient, view_paths, view_response
 from custom_components.helianthus.gateway_capabilities import (
     capabilities_from_introspection,
     query_field_paths,
@@ -31,7 +32,7 @@ from custom_components.helianthus.graphql import (
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "gateway_query_schema_introspection.json"
 COMPONENT = Path(__file__).resolve().parents[1] / "custom_components" / "helianthus"
 
-DECISIVE_STATUS_PATHS = (
+DECISIVE_STATUS_PATHS = view_paths(
     "bus_summary",
     "bus_summary.status",
     "bus_summary.status.bus_admission",
@@ -56,8 +57,7 @@ DECISIVE_STATUS_PATHS = (
     "bus_summary.status.bus_admission.source_selection.rejected_candidates.reason",
     "bus_summary.status.bus_admission.source_selection.rejected_candidates.occupancy_state",
     "bus_summary.status.bus_admission.source_selection.rejected_candidates.evidence_provenance",
-    "daemon_status.initiator_address",
-)
+) + ("daemon_status.initiator_address",)
 
 DOMAIN_MODULES = (
     ("coordinator_adapter_info", "HelianthusAdapterInfoCoordinator"),
@@ -180,7 +180,7 @@ def install_coordinator_stub() -> None:
     sys.modules["homeassistant.helpers.update_coordinator"] = update_module
 
 
-class _ScriptedClient:
+class _ScriptedClient(EbusListingClient):
     def __init__(self, actions: list[object]) -> None:
         self._actions = list(actions)
         self.calls: list[str] = []
@@ -192,7 +192,7 @@ class _ScriptedClient:
         action = self._actions.pop(0)
         if isinstance(action, Exception):
             raise action
-        return action
+        return view_response(query, action)
 
 
 def _trusted_payload() -> dict:

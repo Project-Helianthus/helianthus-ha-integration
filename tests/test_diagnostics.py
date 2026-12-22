@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from ebusreg_fixtures import VIEW, view_response
 from test_graphql_document_contract import Selection, _schema, parse, validate
 from semantic_graph_fixtures import LENS, LENSES, Graph
 from test_sensor import _ensure_homeassistant_stubs
@@ -97,6 +98,15 @@ def _fixture_data() -> dict[str, Any]:
     return json.loads(FIXTURE.read_text(encoding="utf-8"))["data"]
 
 
+def _served(response: Any) -> Any:
+    """The gateway's reply: the driver roots in the query view, which has no null text."""
+    served = view_response(diagnostics.DIAGNOSTICS_QUERY, copy.deepcopy(response))
+    interpretation = served.get(VIEW, {}).get("fm5_interpretation") if isinstance(served, dict) else None
+    if interpretation is not None and interpretation["degraded_reason"] is None:
+        interpretation["degraded_reason"] = ""
+    return served
+
+
 class _FakeClient:
     def __init__(self, response: Any = None, error: Exception | None = None) -> None:
         self.response = response
@@ -108,7 +118,7 @@ class _FakeClient:
         self.queries.append((query, variables))
         if self.error is not None:
             raise self.error
-        return copy.deepcopy(self.response)
+        return _served(self.response)
 
     async def mutation(self, query: str, variables: Any = None) -> Any:
         self.mutations.append(query)
@@ -197,6 +207,12 @@ def _paths(selections: list[Selection], prefix: str = "") -> set[str]:
         found.add(path)
         found |= _paths(selection.selections or [], path)
     return found
+
+
+def _query_paths() -> set[str]:
+    """The selected paths, with those of the query view beside the gateway's own roots."""
+    paths = _paths(parse(diagnostics.DIAGNOSTICS_QUERY).selections)
+    return {path.removeprefix(f"{VIEW}.") for path in paths if path != VIEW}
 
 
 def test_the_download_holds_every_listed_root_from_one_read() -> None:
@@ -291,11 +307,13 @@ def test_gateway_serials_and_mac_addresses_are_redacted_wherever_they_appear() -
 
 def test_the_query_requests_only_the_listed_roots_and_no_bus_traffic() -> None:
     operation = parse(diagnostics.DIAGNOSTICS_QUERY)
-    paths = _paths(operation.selections)
+    paths = _query_paths()
 
     assert operation.kind == "query"
     assert operation.variables == {}
-    assert {selection.name for selection in operation.selections} == DIAGNOSTIC_ROOTS
+    assert {selection.name for selection in operation.selections} == {
+        VIEW, "watch_summary", "daemon_status", "adapter_status"}
+    assert {path for path in paths if "." not in path} == DIAGNOSTIC_ROOTS
     assert not {path.rsplit(".", 1)[-1] for path in paths} & TRAFFIC_FIELDS
     for bounded_list in ("bus_summary.messages", "bus_summary.periodicity"):
         assert {path for path in paths if path.startswith(bounded_list + ".")} == {
@@ -361,14 +379,14 @@ def _response_paths(value: Any, prefix: str = "") -> set[str]:
 def test_the_fixture_is_a_valid_response_to_the_query() -> None:
     schema = _schema()
     problems: list[str] = []
-    _check_object(schema["types"], schema["query"], _fixture_data(), "data", problems)
+    _check_object(schema["types"], schema["query"], _served(_fixture_data()), "data", problems)
 
     assert problems == []
     # Every selected field is answered, and nothing outside the selection.
-    assert _response_paths(_fixture_data()) <= _paths(parse(diagnostics.DIAGNOSTICS_QUERY).selections)
+    assert _response_paths(_fixture_data()) <= _query_paths()
     leaf_paths = {
         path
-        for path in _paths(parse(diagnostics.DIAGNOSTICS_QUERY).selections)
+        for path in _query_paths()
         if not path.startswith(("bus_summary.status.bus_admission.source_selection.active_probe.",
                                 "bus_summary.status.bus_admission.source_selection.rejected_candidates."))
     }

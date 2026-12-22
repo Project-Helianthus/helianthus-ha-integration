@@ -1,8 +1,8 @@
 """Tests for the B503 boiler_active_error diagnostic sensor.
 
 Covers plan §M4_HA + AD11 (3-poll hysteresis) + AD15 (lifecycle) + AD05
-(no F.xxx translation). GraphQL-driven: ``vaillant_capabilities.vaillant_b503`` +
-``vaillant_errors``.
+(no F.xxx translation). Each poll calls the driver methods ``vaillant_capabilities``
+and ``vaillant_errors``.
 """
 
 from __future__ import annotations
@@ -10,6 +10,10 @@ from __future__ import annotations
 import asyncio
 import sys
 import types
+
+import pytest
+
+from ebusreg_fixtures import EbusListingClient, call_reply, member_call
 
 
 def _ensure_homeassistant_stubs() -> None:
@@ -76,22 +80,25 @@ from custom_components.helianthus import vaillant_b503  # noqa: E402
 # ---------------------------------------------------------------------------
 
 
-class _FakeGraphQLClient:
-    """Records calls and returns scripted payloads."""
+class _FakeGraphQLClient(EbusListingClient):
+    """Records method calls and answers each poll from one scripted payload."""
 
     def __init__(self, responses):
         # responses: list of payloads; popleft-like semantics
         self._responses = list(responses)
         self.calls = []
 
-    async def execute(self, query, variables=None):
-        self.calls.append((query, variables))
+    async def mutation(self, query, variables):
+        method, arguments = member_call(query, variables)
+        self.calls.append((method, arguments))
         if not self._responses:
             raise RuntimeError("No more scripted responses")
-        payload = self._responses.pop(0)
+        payload = self._responses[0]
+        if isinstance(payload, Exception) or method == "vaillant_errors":
+            self._responses.pop(0)
         if isinstance(payload, Exception):
             raise payload
-        return payload
+        return call_reply(payload[method])
 
 
 def _payload(reason, first_active=None, slots=None):
@@ -109,15 +116,37 @@ def _payload(reason, first_active=None, slots=None):
 
 def test_b503_contract_uses_accepted_gateway_field_name() -> None:
     """The integration must consume the accepted gateway field, not its old alias."""
-    assert "vaillant_b503 {" in vaillant_b503.QUERY_B503_STATE
-    assert "\n    b503 {" not in vaillant_b503.QUERY_B503_STATE
-
     client = _FakeGraphQLClient([_payload("AVAILABLE")])
     coordinator = vaillant_b503.VaillantB503Coordinator(hass=None, client=client, scan_interval=1)
 
     asyncio.run(coordinator.async_refresh_once())
 
+    assert client.calls == [("vaillant_capabilities", {}), ("vaillant_errors", {})]
     assert coordinator.current_reason() == "AVAILABLE"
+
+    former = _payload("AVAILABLE")
+    former["vaillant_capabilities"] = {"b503": {"reason": "AVAILABLE"}}
+    coordinator = vaillant_b503.VaillantB503Coordinator(
+        hass=None, client=_FakeGraphQLClient([former]), scan_interval=1
+    )
+    asyncio.run(coordinator.async_refresh_once())
+    assert coordinator.current_reason() == "UNKNOWN"
+
+
+@pytest.mark.parametrize("failing", ["vaillant_capabilities", "vaillant_errors"])
+def test_a_refused_b503_read_makes_the_poll_unknown(failing) -> None:
+    """The method that answers an error record is varied; ignoring either record fails its case."""
+    payload = _payload("AVAILABLE", first_active=281)
+    payload[failing] = {"error": {"code": "UPSTREAM_RPC_FAILED", "message": "synthetic"}}
+    client = _FakeGraphQLClient([_payload("AVAILABLE"), payload])
+    coordinator = vaillant_b503.VaillantB503Coordinator(hass=None, client=client, scan_interval=1)
+    asyncio.run(coordinator.async_refresh_once())
+    asyncio.run(coordinator.async_refresh_once())
+    entity = vaillant_b503.BoilerActiveErrorSensor(coordinator=coordinator, entry_id="entry-1")
+
+    assert coordinator.current_reason() == "UNKNOWN"
+    assert entity.available is False
+    assert entity.native_value is None
 
 
 # ---------------------------------------------------------------------------

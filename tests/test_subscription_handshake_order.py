@@ -11,6 +11,17 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from ebusreg_fixtures import KEYS, EbusListingClient
+from custom_components.helianthus import graphql as _graphql  # noqa: F401  imported with the real aiohttp
+
+STREAMS = {
+    "zones": "zone_update",
+    "dhw": "dhw_update",
+    "energy": "energy_update",
+    "boiler": "boiler_status_update",
+    "radio_devices": "radio_devices_update",
+}
+
 
 @pytest.fixture
 def subscriptions(monkeypatch):
@@ -21,7 +32,7 @@ def subscriptions(monkeypatch):
         Path(__file__).resolve().parents[1]
         / "custom_components/helianthus/subscriptions.py"
     )
-    spec = importlib.util.spec_from_file_location("q11_subscriptions", source)
+    spec = importlib.util.spec_from_file_location("custom_components.helianthus._q11_subscriptions", source)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     with monkeypatch.context() as scoped:
@@ -101,6 +112,7 @@ def test_subscriptions_wait_for_acknowledgement(
         task = asyncio.create_task(
             subscriptions._subscription_loop(
                 session,
+                EbusListingClient(),
                 "synthetic-subscription-endpoint",
                 object(),
                 object(),
@@ -128,8 +140,9 @@ def test_subscriptions_wait_for_acknowledgement(
             )
             for message in registrations:
                 assert set(message) == {"id", "type", "payload"}
-                assert set(message["payload"]) == {"query"}
-                assert message["payload"]["query"].strip().startswith("subscription")
+                assert set(message["payload"]) == {"query", "variables"}
+                assert message["payload"]["query"] == subscriptions.SUBSCRIPTION
+                assert message["payload"]["variables"] == {"key": KEYS[STREAMS[message["id"]]]}
             assert not ws.exited
             assert not task.done()
 

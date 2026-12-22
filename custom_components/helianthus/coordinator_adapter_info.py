@@ -9,36 +9,39 @@ from typing import Any
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .coordinator_availability import recorded_document_absent
+from .coordinator_ebusreg import lift_ebus_view
 from .gateway_capabilities import GatewayCapabilities
 from .graphql import GraphQLClient, GraphQLClientError
 
 
 QUERY_ADAPTER_HARDWARE_INFO = """
 query AdapterHardwareInfo {
-  adapter_hardware_info {
-    firmware_version
-    firmware_checksum
-    bootloader_version
-    bootloader_checksum
-    hardware_id
-    hardware_config
-    features
-    jumpers
-    jumper_flags
-    is_wifi
-    is_ethernet
-    temperature_c
-    supply_voltage_mv
-    bus_voltage_max_dv
-    bus_voltage_min_dv
-    reset_cause
-    reset_cause_code
-    restart_count
-    wifi_rssi_dbm
-    last_identity_query
-    last_telemetry_query
-    version_response_len
-    info_supported
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    adapter_hardware_info {
+      firmware_version
+      firmware_checksum
+      bootloader_version
+      bootloader_checksum
+      hardware_id
+      hardware_config
+      features
+      jumpers
+      jumper_flags
+      is_wifi
+      is_ethernet
+      temperature_c
+      supply_voltage_mv
+      bus_voltage_max_dv
+      bus_voltage_min_dv
+      reset_cause
+      reset_cause_code
+      restart_count
+      wifi_rssi_dbm
+      last_identity_query
+      last_telemetry_query
+      version_response_len
+      info_supported
+    }
   }
 }
 """
@@ -68,7 +71,7 @@ class HelianthusAdapterInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | No
         if recorded_document_absent(self, "adapter", QUERY_ADAPTER_HARDWARE_INFO):
             return None
         try:
-            payload = await self._client.execute(QUERY_ADAPTER_HARDWARE_INFO)
+            payload = lift_ebus_view(await self._client.execute(QUERY_ADAPTER_HARDWARE_INFO))
         except GraphQLClientError as exc:
             raise UpdateFailed(str(exc)) from exc
 

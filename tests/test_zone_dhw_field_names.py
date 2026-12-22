@@ -9,13 +9,13 @@ query.
 """
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
 from pathlib import Path
 
 import pytest
 
+from ebusreg_fixtures import VIEW, subscription_paths
 from test_coordinator import (
     GraphQLResponseError,
     QUERY_SEMANTIC_PROMOTED,
@@ -36,7 +36,7 @@ OBJECTS = {
     "dhw_state": ("dhw", "state"),
     "dhw_config": ("dhw", "config"),
 }
-QUERY_ROOTS = {"zone": "zones", "dhw": "dhw"}
+QUERY_ROOTS = {"zone": f"{VIEW}.zones", "dhw": f"{VIEW}.dhw"}
 SUBSCRIPTION_ROOTS = {"zone": "zone_update", "dhw": "dhw_update"}
 
 SINGLE = [
@@ -66,17 +66,6 @@ PREVIOUS = {
     ("dhw", "dhw_holiday_end_date"): "holiday_end_date",
 }
 
-# The subscription module needs a websocket client at import; its documents are literals.
-_SUBSCRIPTIONS_SOURCE = (
-    Path(__file__).parents[1] / "custom_components" / "helianthus" / "subscriptions.py"
-).read_text(encoding="utf-8")
-SUBSCRIPTIONS = next(
-    ast.literal_eval(node.value)
-    for node in ast.parse(_SUBSCRIPTIONS_SOURCE).body
-    if isinstance(node, ast.Assign)
-    and any(isinstance(target, ast.Name) and target.id == "SUBSCRIPTIONS" for target in node.targets)
-)
-
 def _field(plane: str, name: str) -> dict:
     return next(f for f in SINGLE if f["plane"] == plane and f["name"] == name)
 
@@ -94,10 +83,10 @@ def test_promoted_document_requests_every_published_field_under_its_object(field
     assert path in _leaf_paths(QUERY_SEMANTIC_PROMOTED)
 
 
-def _documents() -> list[tuple[str, str, dict[str, str]]]:
-    documents = [("zones query", QUERY_SEMANTIC_PROMOTED, QUERY_ROOTS)]
+def _documents() -> list[tuple[str, set[str], dict[str, str]]]:
+    documents = [("zones query", _leaf_paths(QUERY_SEMANTIC_PROMOTED), QUERY_ROOTS)]
     documents += [
-        (f"{key} subscription", SUBSCRIPTIONS[key], SUBSCRIPTION_ROOTS)
+        (f"{key} subscription", subscription_paths(key), SUBSCRIPTION_ROOTS)
         for key in ("zones", "dhw")
     ]
     return documents
@@ -105,8 +94,7 @@ def _documents() -> list[tuple[str, str, dict[str, str]]]:
 
 @pytest.mark.parametrize("document", _documents(), ids=lambda d: d[0])
 def test_no_document_requests_a_previous_name_under_its_object(document) -> None:  # noqa: ANN001
-    _label, text, roots = document
-    paths = _leaf_paths(text)
+    _label, paths, roots = document
     for (plane, name), previous in PREVIOUS.items():
         bucket = _field(plane, name)["bucket"]
         assert f"{roots[plane]}.{bucket}.{previous}" not in paths, (plane, previous)

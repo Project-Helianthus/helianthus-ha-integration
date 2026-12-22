@@ -21,6 +21,7 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 from custom_components.helianthus.admission import normalize_source_selection
+from custom_components.helianthus.coordinator_ebusreg import lift_ebus_view
 
 
 QUERY_CONNECTION = """
@@ -41,26 +42,30 @@ query SmokeSubscriptionIntrospection {
 
 QUERY_DEVICES_EXTENDED = """
 query SmokeDevicesExtended {
-  devices {
-    address
-    manufacturer
-    device_id
-    serial_number
-    mac_address
-    software_version
-    hardware_version
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    devices {
+      address
+      manufacturer
+      device_id
+      serial_number
+      mac_address
+      software_version
+      hardware_version
+    }
   }
 }
 """
 
 QUERY_DEVICES_BASE = """
 query SmokeDevicesBase {
-  devices {
-    address
-    manufacturer
-    device_id
-    software_version
-    hardware_version
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    devices {
+      address
+      manufacturer
+      device_id
+      software_version
+      hardware_version
+    }
   }
 }
 """
@@ -101,19 +106,21 @@ query SmokeStatus {
 # names, roles, or addresses.
 QUERY_STARTUP_STATUS = """
 query StartupStatus {
-  vaillant_regulator_capability
-  busSummary {
-    status {
-      transportClass
-      bus_admission {
-        source_selection {
-          state
-          mode
-          outcome
-          selected_source
-          active_probe { target opcode status }
-          retryable
-          failed_source
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    vaillant_regulator_capability
+    bus_summary {
+      status {
+        transport_class
+        bus_admission {
+          source_selection {
+            state
+            mode
+            outcome
+            selected_source
+            active_probe { target opcode status }
+            retryable
+            failed_source
+          }
         }
       }
     }
@@ -125,12 +132,14 @@ query StartupStatus {
 
 QUERY_STARTUP_STATUS_LEGACY = """
 query StartupStatusLegacy {
-  busSummary {
-    status {
-      transportClass
-      bus_admission {
-        source_selection {
-          state mode outcome selected_source active_probe { target opcode status } retryable failed_source
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    bus_summary {
+      status {
+        transport_class
+        bus_admission {
+          source_selection {
+            state mode outcome selected_source active_probe { target opcode status } retryable failed_source
+          }
         }
       }
     }
@@ -142,36 +151,38 @@ query StartupStatusLegacy {
 
 QUERY_SEMANTIC = """
 query SmokeSemantic {
-  zones {
-    id
-    name
-    state {
-      zone_room_temperature
-      zone_room_humidity
-      hvac_action
-      zone_special_function_mode
-      heating_demand_pct
-      zone_valve_position
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    zones {
+      id
+      name
+      state {
+        zone_room_temperature
+        zone_room_humidity
+        hvac_action
+        zone_special_function_mode
+        heating_demand_pct
+        zone_valve_position
+      }
+      config {
+        operating_mode
+        preset
+        target_temp_c
+        allowed_modes
+        circuit_type
+        associated_circuit
+      }
     }
-    config {
-      operating_mode
-      preset
-      target_temp_c
-      allowed_modes
-      circuit_type
-      associated_circuit
-    }
-  }
-  dhw {
-    state {
-      dhw_temperature
-      dhw_special_function_mode
-      heating_demand_pct
-    }
-    config {
-      dhw_operating_mode
-      preset
-      dhw_temperature_setpoint
+    dhw {
+      state {
+        dhw_temperature
+        dhw_special_function_mode
+        heating_demand_pct
+      }
+      config {
+        dhw_operating_mode
+        preset
+        dhw_temperature_setpoint
+      }
     }
   }
 }
@@ -179,20 +190,24 @@ query SmokeSemantic {
 
 QUERY_ENERGY = """
 query SmokeEnergy {
-  energy_totals {
-    gas { dhw { today yearly monthly } climate { today yearly monthly } }
-    electric { dhw { today yearly monthly } climate { today yearly monthly } }
-    solar { dhw { today yearly monthly } climate { today yearly monthly } }
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    energy_totals {
+      gas { dhw { today yearly monthly } climate { today yearly monthly } }
+      electric { dhw { today yearly monthly } climate { today yearly monthly } }
+      solar { dhw { today yearly monthly } climate { today yearly monthly } }
+    }
   }
 }
 """
 
 QUERY_ENERGY_LEGACY = """
 query SmokeEnergy {
-  energy_totals {
-    gas { dhw { today yearly } climate { today yearly } }
-    electric { dhw { today yearly } climate { today yearly } }
-    solar { dhw { today yearly } climate { today yearly } }
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    energy_totals {
+      gas { dhw { today yearly } climate { today yearly } }
+      electric { dhw { today yearly } climate { today yearly } }
+      solar { dhw { today yearly } climate { today yearly } }
+    }
   }
 }
 """
@@ -537,7 +552,7 @@ def _startup_status_check(execute: GraphQLExecutor) -> tuple[tuple[SmokeCheck, S
     capability = str(data.get("vaillant_regulator_capability") or "UNKNOWN").upper()
     if capability not in {"PRESENT", "NONE", "UNKNOWN"}:
         capability = "UNKNOWN"
-    bus = data.get("busSummary")
+    bus = data.get("bus_summary")
     status = bus.get("status") if isinstance(bus, dict) else None
     admission = status.get("bus_admission") if isinstance(status, dict) else None
     source = admission.get("source_selection") if isinstance(admission, dict) else None
@@ -548,7 +563,7 @@ def _startup_status_check(execute: GraphQLExecutor) -> tuple[tuple[SmokeCheck, S
     service_error = _service_health_error(daemon, adapter)
     if service_error is not None:
         return (SmokeCheck("service_admission", False, service_error), StartupOutcome.SERVICE_ERROR), capability, status_query
-    return (SmokeCheck("service_admission", True, f"transport_class={status.get('transportClass')} admission_state={source.get('state')}"), StartupOutcome.PASS), capability, status_query
+    return (SmokeCheck("service_admission", True, f"transport_class={status.get('transport_class')} admission_state={source.get('state')}"), StartupOutcome.PASS), capability, status_query
 
 
 def _missing_regulator_capability_field(error: str) -> bool:
@@ -748,11 +763,11 @@ def _execute_until(execute: GraphQLExecutor, query: str, timeout: float) -> dict
 
 
 def _trusted_startup_admission(data: dict[str, Any]) -> tuple[bool, int | None, str, StartupOutcome]:
-    bus = data.get("busSummary")
+    bus = data.get("bus_summary")
     status = bus.get("status") if isinstance(bus, dict) else None
     if not isinstance(status, dict):
-        return False, None, "startup status schema failure: missing busSummary.status", StartupOutcome.SCHEMA_ERROR
-    transport = str(status.get("transportClass") or "").lower()
+        return False, None, "startup status schema failure: missing bus_summary.status", StartupOutcome.SCHEMA_ERROR
+    transport = str(status.get("transport_class") or "").lower()
     admission = status.get("bus_admission")
     source_selection = admission.get("source_selection") if isinstance(admission, dict) else None
     if not isinstance(source_selection, dict):
@@ -802,7 +817,7 @@ def _append_startup_phase_b_sample(samples: list[StartupPhaseBSample], sample: S
 
 
 def _startup_phase_b_sample(data: dict[str, Any], trusted: bool) -> StartupPhaseBSample:
-    bus = data.get("busSummary")
+    bus = data.get("bus_summary")
     status = bus.get("status") if isinstance(bus, dict) else {}
     admission = status.get("bus_admission") if isinstance(status, dict) else {}
     source_selection = admission.get("source_selection") if isinstance(admission, dict) else {}
@@ -810,7 +825,7 @@ def _startup_phase_b_sample(data: dict[str, Any], trusted: bool) -> StartupPhase
     failed_source = source_selection.get("failed_source") if isinstance(source_selection, dict) else None
     probe = source_selection.get("active_probe") if isinstance(source_selection, dict) else None
     return StartupPhaseBSample(
-        transport_class=str(status.get("transportClass") or "missing").lower() if isinstance(status, dict) else "missing",
+        transport_class=str(status.get("transport_class") or "missing").lower() if isinstance(status, dict) else "missing",
         state=str(source_selection.get("state") or "missing").lower() if isinstance(source_selection, dict) else "missing",
         outcome=str(source_selection.get("outcome") or "missing").lower() if isinstance(source_selection, dict) else "missing",
         selected_source=source if isinstance(source, int) and not isinstance(source, bool) and 0 <= source <= 0xFF else None,
@@ -1618,7 +1633,7 @@ def _extract_data_with_errors(
         return {}, _format_graphql_errors(errors), errors
     if "data" not in response:
         return {}, "graphql response missing data", []
-    return response["data"], None, []
+    return lift_ebus_view(response["data"]), None, []
 
 
 def _format_graphql_errors(errors: list[Any]) -> str:

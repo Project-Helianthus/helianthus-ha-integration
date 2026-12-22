@@ -6,7 +6,7 @@ on one query does not stop the others and does not remove that query from the
 next update.
 
 Fields of the shared configuration prefix, and the production mutation each
-one catches: ``system.config``. Removing it and still sending the installer
+one catches: ``system.config`` of the query view. Removing it and still sending the installer
 query or the sensitive query, on this update or the next, fails the test.
 """
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 
 from custom_components.helianthus.graphql import GraphQLResponseError
+from ebusreg_fixtures import VIEW
 from test_coordinator_status import _ScriptedClient
 from test_coordinator_system import (
     INSTALLER_PATHS,
@@ -78,8 +79,8 @@ def test_separate_queries_repeat_in_order_on_the_next_update() -> None:
 
 def test_a_shared_config_path_skips_both_config_queries_on_every_update() -> None:
     """``system.config`` is shared by the installer query and the sensitive query."""
-    capabilities = _capabilities("system.config")
-    assert "system.config" not in capabilities.paths
+    capabilities = _capabilities(f"{VIEW}.system.config")
+    assert f"{VIEW}.system.config" not in capabilities.paths
     documents = _documents(capabilities)
     assert len(documents) == 2
     client = _ScriptedClient(_actions(capabilities) + _actions(capabilities))

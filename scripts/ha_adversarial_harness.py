@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 from copy import deepcopy
 import hashlib
 import json
@@ -381,19 +382,30 @@ def _install_entity_stubs() -> None:
         water.WaterHeaterEntityFeature = type("WaterHeaterEntityFeature", (), {"TARGET_TEMPERATURE": 1, "OPERATION_MODE": 2})
 
 
+class _EbusMethodListing:
+    """Lists the eBUS driver's invoke method as the gateway does."""
+
+    async def query(self, _query: str, _variables: dict[str, Any] | None = None) -> dict[str, Any]:
+        instance = {"namespace": "ebusreg", "instance": "primary"}
+        node = {"descriptor": {**instance, "ref": "/offline"}}
+        method = {"descriptor": {"key": {**instance, "node": "offline", "local": "invoke"}}}
+        return {"tree_list": {"entries": [{"node": node, "method": method}]}}
+
+
 def _exercise_real_write_fences() -> None:
     """Call the production climate and DHW mutation paths against in-memory fakes."""
     _install_entity_stubs()
     from custom_components.helianthus.climate import HelianthusZoneClimate
     from custom_components.helianthus.water_heater import HelianthusDhwWaterHeater
 
-    class FakeClient:
+    class FakeClient(_EbusMethodListing):
         def __init__(self) -> None:
             self.calls: list[dict[str, Any]] = []
 
         async def mutation(self, _query: str, variables: dict[str, Any]) -> dict[str, Any]:
             self.calls.append(variables)
-            return {"invoke": {"ok": True, "error": None}}
+            native = base64.b64encode(b'{"ok": true, "error": null}').decode()
+            return {"ebusreg_call": {"native": native, "error": None}}
 
     semantic = _new_semantic_replay()
     async def request_refresh() -> None:

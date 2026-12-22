@@ -12,12 +12,15 @@ from unittest.mock import patch
 
 import pytest
 
+from ebusreg_fixtures import subscription_message
+from custom_components.helianthus import graphql as _graphql  # noqa: F401  imported with the real aiohttp
+
 
 @pytest.fixture
 def subscriptions():
     """Load the real handler without importing HA or opening a connection."""
     path = Path(__file__).resolve().parents[1] / "custom_components/helianthus/subscriptions.py"
-    spec = importlib.util.spec_from_file_location("_q09_subscriptions", path)
+    spec = importlib.util.spec_from_file_location("custom_components.helianthus._q09_subscriptions", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     # The handler needs no aiohttp API; annotations are postponed. Restore the
@@ -49,14 +52,14 @@ class _SemanticCoordinator(_Coordinator):
 
 @pytest.mark.parametrize("coordinator_type", [_Coordinator, _SemanticCoordinator])
 def test_sparse_zone_delivery_sequence(subscriptions, coordinator_type):
-    # enabled is synthetic boolean metadata exercising the generic merge contract.
+    # associated_circuit changes to 0: a merge that treats 0 as absent keeps 1.
     initial = {
         "zones": [
             {
                 "id": "zone-a",
                 "name": "Zone A",
                 "state": {"zone_room_temperature": 20.0, "heating_demand_pct": 65},
-                "config": {"target_temp_c": 22.0, "enabled": True, "preset": "comfort"},
+                "config": {"target_temp_c": 22.0, "associated_circuit": 1, "preset": "comfort"},
             },
             {
                 "id": "zone-b",
@@ -79,13 +82,13 @@ def test_sparse_zone_delivery_sequence(subscriptions, coordinator_type):
         "id": "zone-a",
         "name": "Zone A",
         "state": {"zone_room_temperature": 21.0, "heating_demand_pct": 0},
-        "config": {"target_temp_c": 22.0, "enabled": False, "preset": "comfort"},
+        "config": {"target_temp_c": 22.0, "associated_circuit": 0, "preset": "comfort"},
     }
     second_zone = {
         "id": "zone-a",
         "name": "Zone A",
         "state": {"zone_room_temperature": 23.0, "heating_demand_pct": 0},
-        "config": {"target_temp_c": 0, "enabled": False, "preset": "comfort"},
+        "config": {"target_temp_c": 0, "associated_circuit": 0, "preset": "comfort"},
     }
     new_zone = {
         "id": "zone-c",
@@ -98,7 +101,7 @@ def test_sparse_zone_delivery_sequence(subscriptions, coordinator_type):
                 "id": "zone-a",
                 "name": None,
                 "state": {"zone_room_temperature": 21.0, "heating_demand_pct": 0},
-                "config": {"target_temp_c": None, "enabled": False},
+                "config": {"target_temp_c": None, "associated_circuit": 0},
             },
             [first_zone, initial["zones"][1]],
         ),
@@ -106,7 +109,7 @@ def test_sparse_zone_delivery_sequence(subscriptions, coordinator_type):
             {
                 "id": "zone-a",
                 "state": {"zone_room_temperature": 23.0, "heating_demand_pct": None},
-                "config": {"target_temp_c": 0, "enabled": None},
+                "config": {"target_temp_c": 0, "associated_circuit": None},
             },
             [second_zone, initial["zones"][1]],
         ),
@@ -123,11 +126,11 @@ def test_sparse_zone_delivery_sequence(subscriptions, coordinator_type):
 
     async def deliver_sequence():
         for update, expected_zones in expected_sequence:
-            message = {"type": "next", "payload": {"data": {"zone_update": deepcopy(update)}}}
+            message = subscription_message("zones", update)
             message_before = deepcopy(message)
             await subscriptions._handle_message(message, semantic, *other_coordinators)
             assert semantic.data == {"zones": expected_zones, "dhw": expected_dhw}
-            assert semantic.data["zones"][0]["config"]["enabled"] is False
+            assert semantic.data["zones"][0]["config"]["associated_circuit"] == 0
             assert message == message_before
             for previous, snapshot in originals:
                 assert previous == snapshot

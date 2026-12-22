@@ -29,6 +29,7 @@ from custom_components.helianthus.gateway_capabilities import (
     query_field_paths,
 )
 from custom_components.helianthus.graphql import GraphQLClientError, GraphQLResponseError
+from ebusreg_fixtures import view_paths
 from test_coordinator_status import (
     _ScriptedClient,
     assigned_names,
@@ -42,7 +43,7 @@ COMPONENT = Path(__file__).resolve().parents[1] / "custom_components" / "heliant
 CHANNELS = ("gas", "electric", "solar")
 USES = ("dhw", "climate")
 SERIES = ("today", "yearly", "monthly")
-ENERGY_PATHS = (
+ENERGY_PATHS = view_paths(
     "energy_totals",
     "energy_totals.gas",
     "energy_totals.gas.dhw",
