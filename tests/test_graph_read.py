@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from dataclasses import replace
 from decimal import Decimal
 import json
 
@@ -29,7 +30,7 @@ from custom_components.helianthus.graph_read import (
     graph_field,
 )
 
-from semantic_graph_fixtures import LENS, served_read
+from semantic_graph_fixtures import LENS, recorded_reply, served_read
 
 
 DIGEST = "sha256:" + "1" * 64
@@ -211,6 +212,65 @@ def test_the_served_replies_decode_to_their_records():
     assert decode_catalog_metadata(served_read("semantic_element_catalog")).lens_depths == {LENS: 8}
 
 
+def test_the_complete_served_catalog_decodes_every_entry_plane_and_lens():
+    reply = graph_field({"semantic_element_catalog": recorded_reply("semantic_element_catalog")},
+                        "semantic_element_catalog")
+    assert (len(reply["entries"]), len(reply["planes"]), len(reply["lenses"])) == (2086, 6, 10)
+    catalog = decode_catalog_metadata(reply)
+    assert catalog.digest == reply["digest"]
+    assert catalog.lens_depths == {lens["ID"]: lens["MaxDepth"] for lens in reply["lenses"]}
+    facts = [entry for entry in reply["entries"] if entry["ElementKind"] == "fact"]
+    assert len(catalog.facts) == len(facts) == 1277
+    assert len(catalog.field_metadata) == len(reply["field_metadata"]) == 1277
+    soc = catalog.fact("helianthus.pack.storage", "1.1.0", "storage.state.soc")
+    declared = catalog.field_metadata[soc.definition]
+    assert declared.unit.definition.element_id == "unit.ratio"
+    assert (declared.minimum.value, declared.maximum.value) == (0, 1)
+
+
+@pytest.mark.parametrize("name, lens_id, elements", [
+    ("semantic_lens_composition", LENS, ["storage.status.operating", "storage.temperature.pack"]),
+    ("semantic_lens_energy", "lens.energy_flow", [
+        "storage.capacity.charge", "storage.capacity.discharge", "storage.pack.current", "storage.pack.voltage",
+        "storage.state.soc"]),
+])
+def test_a_served_lens_with_facts_and_a_service_decodes(name, lens_id, elements):
+    lens = combine_lens_pages([decode_lens_result(
+        graph_field({"semantic_lens": recorded_reply(name)}, "semantic_lens"))])
+    pack, = lens.resources
+    assert (lens.lens, pack.resource.kind) == (lens_id, "resource.battery_pack")
+    assert [fact.element_id for fact in lens.facts] == elements
+    assert all(fact.readable and fact.subject == pack.resource.resource_id for fact in lens.facts)
+    service, = lens.services
+    assert service["resource"] == pack.resource.resource_id
+
+
+@pytest.mark.parametrize("resource_id", [None, 1, "not a resource token"])
+def test_a_served_service_with_a_malformed_resource_is_a_decode_error(resource_id):
+    reply = json.loads(recorded_reply("semantic_lens_composition"))
+    reply["services"][0]["resource"] = resource_id
+    with pytest.raises(GraphReadError, match="ResourceID"):
+        decode_lens_result(reply)
+
+
+def test_a_repeated_fact_is_a_decode_error_on_one_page_and_across_pages():
+    """Fields varied: the page of the copy, its qualifier order, and its observing asset."""
+    first = {**fact("resource:equipment:a"), "asset_id": "asset:a"}
+    copy = deepcopy(first)
+    copy["key"]["dimensions"].reverse()
+    lens = served_read("semantic_lens")
+    for withheld in (None, {}):
+        with pytest.raises(GraphReadError, match="duplicate fact"):
+            decode_lens_result({**lens, "facts": [first, copy]}, withheld)
+    page = decode_lens_result({**lens, "facts": [first], "next_page": "page-1"})
+    last = decode_lens_result({**lens, "resources": lens["resources"][:1], "facts": [copy]})
+    page = replace(page, resources=page.resources[1:])
+    with pytest.raises(GraphReadError, match="duplicate fact"):
+        combine_lens_pages([page, last])
+    observed = {**first, "asset_id": "asset:b"}
+    assert len(decode_lens_result({**lens, "facts": [first, observed]}).facts) == 2
+
+
 @pytest.mark.parametrize("field", list(SERVED))
 def test_an_unknown_or_missing_member_of_a_served_reply_is_a_decode_error(field):
     reply = served_read(field)
@@ -371,3 +431,8 @@ def test_only_a_read_that_collects_withheld_facts_accepts_a_malformed_one():
     withheld = {}
     assert len(decode_lens_result(lens, withheld).facts) == 1
     assert list(withheld) == ["pv.ac.current"]
+    # A reading that does not decode keeps the identity of its fact.
+    bad = {**deepcopy(good), "evaluation": [{"freshness": 1}]}
+    lens["facts"] = [bad]
+    kept, = decode_lens_result(lens, {}).facts
+    assert (kept.element_id, kept.subject, kept.readable) == ("pv.ac.current", "resource:equipment:a", False)

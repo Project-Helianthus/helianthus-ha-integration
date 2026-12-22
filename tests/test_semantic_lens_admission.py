@@ -122,14 +122,23 @@ def _lens_conflict(facts):
     _lens_evaluation(freshness="stale"), _lens_evaluation(effective_availability="unavailable"), _lens_conflict,
 ], ids=["not carried", "stale", "unavailable", "conflict"])
 def test_a_fresh_detail_value_that_no_lens_admits_is_never_shown(lens_facts):
-    """Only the lens changes; the detail read of both assets stays fresh and available."""
+    """Only the lens changes; the detail read of both assets stays fresh and available.
+
+    A fact that a lens carries has its entity from the start, unavailable.
+    """
     records = [record(), record("asset:meter-2")]
     client, coordinator, _, entities = setup(records, lens_facts=lens_facts)
-    sibling, = shared(entities)
-    assert sibling._asset_id == "asset:meter-2" and sibling.available
+    first = {entity._asset_id: entity for entity in shared(entities)}
+    sibling = first.pop("asset:meter-2")
+    assert sibling.available
+    carried = any(fact["asset_id"] == "asset:meter" for fact in lens_facts(
+        [{"asset_id": "asset:meter", "evaluation": [{}], "candidates": [{"candidate_id": "candidate:any"}]}]))
+    assert list(first) == (["asset:meter"] if carried else [])
+    assert not any(entity.available for entity in first.values())
     client.graph = {}
     refresh(coordinator)
-    _, sensor = shared(entities)
+    sensor, = [entity for entity in shared(entities) if entity is not sibling]
+    assert not first or first["asset:meter"] is sensor
     assert sensor.available and sensor.native_value == Decimal("12.5")
     client.graph = {"lens_facts": lens_facts}
     refresh(coordinator)

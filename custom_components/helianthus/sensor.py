@@ -19,6 +19,7 @@ from .device_ids import (
     energy_identifier,
 )
 from .asset_device import AssetDevice
+from .graph_governed import GraphGovernedEntity
 from .pv_m2m import (
     PV_ELEMENT_IDS,
     PVM2MDescriptor,
@@ -1210,7 +1211,7 @@ def _pv_sensor_metadata(fact_id: str, unit: str) -> tuple[str | None, str | None
     return None, None, None
 
 
-class HelianthusPVM2MSensor(CoordinatorEntity, SensorEntity):
+class HelianthusPVM2MSensor(GraphGovernedEntity, CoordinatorEntity, SensorEntity):
     """One persisted canonical PV fact identity."""
 
     _attr_has_entity_name = True
@@ -1266,7 +1267,8 @@ class HelianthusPVM2MSensor(CoordinatorEntity, SensorEntity):
     @property
     def native_value(self) -> Any:
         fact = self._fact()
-        if fact is None or fact.availability != "AVAILABLE" or fact.freshness != "FRESH":
+        if (fact is None or fact.availability != "AVAILABLE" or fact.freshness != "FRESH"
+                or self.graph_withheld):
             return None
         if isinstance(fact.value, tuple):
             return ", ".join(fact.value)
@@ -1294,10 +1296,6 @@ class HelianthusPVM2MSensor(CoordinatorEntity, SensorEntity):
             attributes["symbols"] = list(fact.value)
         return attributes
 
-    @property
-    def device_info(self) -> DeviceInfo:
-        return self._device.device_info()
-
 
 def _pv_expected_unit(fact_id: str) -> str:
     if fact_id in {"pv.energy.active_export_total", "pv.dc.energy.active_total"}:
@@ -1319,7 +1317,7 @@ def _pv_expected_unit(fact_id: str) -> str:
     return "W"
 
 
-class HelianthusStorageM2MSensor(CoordinatorEntity, SensorEntity):
+class HelianthusStorageM2MSensor(GraphGovernedEntity, CoordinatorEntity, SensorEntity):
     """One persisted public Storage fact identity."""
 
     _attr_has_entity_name = True
@@ -1366,7 +1364,8 @@ class HelianthusStorageM2MSensor(CoordinatorEntity, SensorEntity):
     @property
     def native_value(self) -> Any:
         fact = self._fact()
-        if fact is None or fact.availability != "AVAILABLE" or fact.freshness != "FRESH":
+        if (fact is None or fact.availability != "AVAILABLE" or fact.freshness != "FRESH"
+                or self.graph_withheld):
             return None
         return fact.value
 
@@ -1383,10 +1382,6 @@ class HelianthusStorageM2MSensor(CoordinatorEntity, SensorEntity):
             "freshness": fact.freshness,
             "freshness_policy": fact.freshness_policy,
         }
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        return self._device.device_info()
 
 
 class HelianthusEVSEM2MSensor(CoordinatorEntity, SensorEntity):

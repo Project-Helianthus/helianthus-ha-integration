@@ -11,7 +11,7 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Any
 
-from .resource_identity import resource_entity_unique_id
+from .resource_identity import element_key, resource_entity_unique_id
 from .semantic_snapshot import RECORDS, SemanticSnapshotError, decode_record, fact_key
 
 
@@ -110,6 +110,7 @@ class FactIdentity:
     dimensions: tuple[Mapping[str, Any], ...]
     # The lens carries one candidate, fresh, available and without conflict.
     readable: bool = False
+    pack_version: str = ""
 
 
 @dataclass(frozen=True)
@@ -542,11 +543,15 @@ def decode_lens_fact_identity(raw: object) -> FactIdentity:
     readable = not conflicts and [
         (item["freshness"], item["effective_availability"]) for item in evaluation] == [("fresh", "available")]
     return FactIdentity(_kernel("AssetID", row["asset_id"]), _lens_subject(row["subject"], key),
-                        definition["id"], key["dimensions"], readable)
+                        definition["id"], key["dimensions"], readable, key["pack_version"])
 
 
 def _lens_facts(raw: object, withheld: dict[str, str] | None) -> tuple[FactIdentity, ...]:
-    """Decode the facts; with ``withheld``, leave out and report one that does not decode."""
+    """Decode the facts; with ``withheld``, report one whose reading does not decode.
+
+    Such a fact keeps its identity without a readable value. It is left out
+    only when its identity does not decode either.
+    """
     facts = []
     for item in _array(raw, "lens facts"):
         try:
@@ -558,7 +563,32 @@ def _lens_facts(raw: object, withheld: dict[str, str] | None) -> tuple[FactIdent
             element = key.get("fact_id") if isinstance(key, dict) else None
             named = isinstance(element, str) and _DEFINITION_ID.fullmatch(element)
             withheld.setdefault(element if named else "unknown", str(exc))
+            if named:
+                facts.extend(_unread_identity(item))
     return tuple(facts)
+
+
+def _unread_identity(item: dict) -> list[FactIdentity]:
+    try:
+        return [decode_lens_fact_identity({**item, "candidates": [], "evaluation": [], "conflicts": []})]
+    except GraphReadError:
+        return []
+
+
+def _check_facts(facts: Sequence[FactIdentity], resource_ids: Sequence[str], context: str) -> None:
+    """Refuse a fact without its subject resource and a fact that is served twice."""
+    if not {fact.subject for fact in facts} <= set(resource_ids):
+        raise GraphReadError(f"{context}: fact subject absent from resources")
+    keys = {(fact.asset_id, fact.pack_version, element_key(fact.element_id, fact.dimensions)) for fact in facts}
+    if len(keys) != len(facts):
+        raise GraphReadError(f"{context}: duplicate fact")
+
+
+def _service(raw: object) -> Mapping[str, Any]:
+    """Decode a service and the resource that a lens names for it."""
+    row = dict(raw) if isinstance(raw, dict) else raw
+    resource = _kernel("ResourceID", row.pop("resource")) if isinstance(row, dict) and "resource" in row else None
+    return MappingProxyType({**_kernel("ServiceInstance", row), "resource": resource})
 
 
 def bind_fact_identity(
@@ -684,15 +714,17 @@ def decode_lens_result(raw: object, withheld: dict[str, str] | None = None) -> L
         raise GraphReadError("lens result: unsupported contract")
     cut = _cut_ref(row["cut"])
     resources = tuple(decode_lens_resource(item) for item in _array(row["resources"], "lens resources"))
-    _unique_resources([item.resource.resource_id for item in resources], "lens result")
+    resource_ids = [item.resource.resource_id for item in resources]
+    _unique_resources(resource_ids, "lens result")
     relations = tuple(decode_lens_relation(item) for item in _array(row.get("relations", []), "lens relations"))
     facts = _lens_facts(row.get("facts", []), withheld)
+    _check_facts(facts, resource_ids, "lens result")
     _home_assets([item.asset_id for item in (*resources, *relations, *facts)], cut, "lens result")
     return LensResult(
         _kernel("DefinitionID", row["lens"]), _kernel("Digest", row["catalog"]), cut, _entry_point(row["entry"]),
         _entry_status(row), resources, relations,
         tuple(_absence(item) for item in _array(row.get("absences", []), "lens absences")), facts,
-        _kernel("[]ServiceInstance", row.get("services", [])),
+        tuple(_service(item) for item in _array(row.get("services", []), "lens services")),
         _kernel("[]CapabilityInstance", row.get("capabilities", [])),
         tuple(_finding(item) for item in _array(row.get("findings", []), "lens findings")),
         _frontier(row.get("frontier", [])), _next_page(row),
@@ -747,8 +779,7 @@ def combine_lens_pages(pages: Sequence[LensResult]) -> LensResult:
         "resources", "relations", "absences", "facts", "services", "capabilities", "findings", "frontier")})
     resource_ids = [item.resource.resource_id for item in result.resources]
     _unique_resources(resource_ids, "lens pages")
-    if not {fact.subject for fact in result.facts} <= set(resource_ids):
-        raise GraphReadError("lens pages: fact subject absent from resources")
+    _check_facts(result.facts, resource_ids, "lens pages")
     return result
 
 

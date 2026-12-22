@@ -138,7 +138,8 @@ def test_setup_order_of_the_paths_never_changes_a_device(order):
     runtime = _runtime(CONSUMERS, empty=True)
     record = _record("pv")
     withheld = _record("pv")
-    withheld["evaluation"]["facts"][0].update(effective_availability="unavailable")
+    # An element that no source promotes yet has no entity.
+    withheld["snapshot"]["facts"][0]["candidates"][0]["quality"].update(promotion="unpromoted")
     client, coordinator, _, entities = setup([withheld], runtime)
     assert _owners(entities) == []
     for path in order:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -52,6 +53,20 @@ def served_read(field: str) -> dict:
         return value
 
     return fill(row["data"])
+
+
+def recorded_reply(name: str) -> str:
+    """Return one canonical record text that the gateway's GraphQL resolvers served.
+
+    ``semantic_element_catalog`` is the complete catalog. The two lenses were
+    read over the snapshot of ``gateway_m2m_storage_si.json``:
+    ``semantic_lens_composition`` from its own roots and
+    ``semantic_lens_energy`` from the battery pack.
+    """
+    raw = Path(__file__).parent / "fixtures" / f"gateway_{name}.json"
+    if raw.exists():
+        return raw.read_text(encoding="utf-8")
+    return gzip.decompress(raw.with_suffix(".json.gz").read_bytes()).decode("utf-8")
 
 
 def equipment_of(asset_id: str) -> str:

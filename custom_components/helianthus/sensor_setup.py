@@ -74,7 +74,8 @@ async def async_setup_entry(
     manufacturer = data.identities.regulator_manufacturer or "Helianthus"
 
     sensors: list[SensorEntity] = []
-    sensors.extend(setup_semantic_snapshot_sensors(data, entry_id, async_add_entities))
+    m2m_entities: dict[str, SensorEntity] = {}
+    sensors.extend(setup_semantic_snapshot_sensors(data, entry_id, async_add_entities, m2m_entities))
     sensors.extend(_build_eebus_admin_sensors(data.services.eebus_admin_coordinator, entry))
     sensors.extend(_build_bus_address_sensors(device_coordinator, entry_id))
     sensors.extend(_build_status_sensors(
@@ -105,7 +106,7 @@ async def async_setup_entry(
         if coordinator is not None:
             sensors.extend(_build_descriptor_sensors(
                 coordinator, entity_class, entry_id, device_for,
-                async_add_entities, data))
+                async_add_entities, data, m2m_entities))
     sensors.extend(_build_adapter_info_sensors(
         data.coordinators.adapter_info_coordinator, entry_id, adapter_device_id))
 
@@ -680,7 +681,7 @@ def _build_energy_sensors(
 
 def _build_descriptor_sensors(
     coordinator, entity_class, entry_id: str, device_for,
-    async_add_entities, data: HelianthusRuntime,
+    async_add_entities, data: HelianthusRuntime, m2m_entities: dict[str, SensorEntity],
 ) -> list[SensorEntity]:
     """Return one entity per known descriptor and add later descriptors on update.
 
@@ -690,7 +691,9 @@ def _build_descriptor_sensors(
     unsubscribe callback is appended to the runtime's listener list.
 
     When the shared graph already created the entity of a unique ID, that
-    entity stays the only one and follows the descriptor's reading.
+    entity stays the only one and follows the descriptor's reading. Every other
+    entity is recorded in ``m2m_entities`` by unique ID, and follows the
+    graph's admission and device as soon as the graph serves its element.
     """
     descriptors = tuple(getattr(coordinator.data, "descriptors", ()) or ())
     known_descriptor_keys = {descriptor.key for descriptor in descriptors}
@@ -706,10 +709,14 @@ def _build_descriptor_sensors(
                 descriptor=descriptor,
                 device=device_for(entry_id, coordinator.asset_ref, descriptor),
             )
-            if descriptor.unique_id in shared:
-                shared[descriptor.unique_id].follow(entity)
-            else:
-                entities.append(entity)
+            graph_sensor = shared.get(descriptor.unique_id)
+            if graph_sensor is not None and graph_sensor.shown:
+                graph_sensor.follow(entity)
+                continue
+            m2m_entities[descriptor.unique_id] = entity
+            entities.append(entity)
+            if graph_sensor is not None:
+                entity.follow_graph(graph_sensor)
         return entities
 
     def _add_discovered_entities() -> None:

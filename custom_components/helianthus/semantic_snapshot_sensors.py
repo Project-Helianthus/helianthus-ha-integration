@@ -332,6 +332,13 @@ def _typed_reading(value, descriptor: SemanticSensorDescriptor):
     return value["text"]
 
 
+def _promoted(fact) -> bool:
+    """Return whether a source publishes the fact as promoted, whatever its reading is now."""
+    qualities = [candidate["quality"] for candidate in fact["candidates"]]
+    return any(quality is not None and quality["qualification"] == "qualified"
+               and quality["promotion"] == "promoted" for quality in qualities)
+
+
 def _admitted_value(asset, fact):
     """Return the one fresh, available, unconflicted value of a fact, else None."""
     if fact["conflicts"] or len(fact["candidates"]) != 1:
@@ -377,13 +384,17 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
         self._attr_state_class = descriptor.state_class
         self._consumer = None
         self._added = False
+        # False for an element that an M2M entity shows: this sensor then only
+        # gives that entity the graph's admission and device.
+        self.shown = True
 
     def follow(self, consumer):
         """Show the reading of the single-asset consumer entity with this unique ID.
 
         A consumer descriptor always decides the value of its element, whether
-        it appears before this sensor or after it. ``consumer`` itself is not
-        added to Home Assistant.
+        it appears before this sensor or after it. A reading that the graph
+        withholds stays unavailable. ``consumer`` itself is not added to Home
+        Assistant.
         """
         self._consumer = consumer
         self._attr_native_unit_of_measurement = getattr(consumer, "_attr_native_unit_of_measurement", None)
@@ -432,15 +443,28 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
         return None if value is None else _typed_reading(value, self.descriptor)
 
     @property
+    def withheld(self) -> bool:
+        """Whether the newest cut refuses this reading.
+
+        A failed read, and a cut whose lenses do not carry the fact, decide nothing.
+        """
+        coordinator = self.coordinator
+        if not coordinator.last_update_success or coordinator.supported is not True or coordinator.data is None:
+            return False
+        if self._unavailable_reason() is not None:
+            return True
+        return (self._asset_id, self._element) in coordinator.data.carried and self._reading() is None
+
+    @property
     def available(self):
         if self._consumer is not None:
-            return self._consumer.available
+            return not self.withheld and self._consumer.available
         return self._reading() is not None
 
     @property
     def native_value(self):
         if self._consumer is not None:
-            return self._consumer.native_value
+            return None if self.withheld else self._consumer.native_value
         return self._reading()
 
     @property
@@ -448,21 +472,25 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
         """Report why the served cut has no detail for the resource's home asset."""
         if self._consumer is not None:
             return self._consumer.extra_state_attributes
+        reason = self._unavailable_reason()
+        return {} if reason is None else {"unavailable_reason": reason}
+
+    def _unavailable_reason(self) -> str | None:
         read = self.coordinator.data
         if read is None:
-            return {}
+            return None
         reasons = dict(read.listing.not_included)
         reasons.update((asset["asset_id"], asset["unavailable_reason"])
                        for asset in read.assets if asset["unavailable_reason"])
-        reason = reasons.get(self._asset_id)
-        return {} if reason is None else {"unavailable_reason": reason}
+        return reasons.get(self._asset_id)
 
 
 class _Discovery:
     """Turn each successful read into the sensors that were not created before."""
 
-    def __init__(self, data, entry_id: str, coordinator) -> None:
+    def __init__(self, data, entry_id: str, coordinator, m2m_entities) -> None:
         self._data = data
+        self._m2m_entities = m2m_entities
         self._entry_id = entry_id
         self._coordinator = coordinator
         self._known: dict[str, SemanticSnapshotSensor] = {}
@@ -501,12 +529,16 @@ class _Discovery:
         key = fact["key"]
         descriptor = descriptor_for(key, read.catalog, _served_unit(fact))
         subject = None if descriptor is None else _subject(key, descriptor, resources)
-        if subject is None or (
-                descriptor.legacy_covered and observer == _legacy_bound_asset(self._data, descriptor.pack_id)):
+        if subject is None:
             return None
         unique_id = resource_entity_unique_id(
             self._entry_id, subject.resource_id, key["fact_id"], key["dimensions"])
-        if unique_id in self._known or unique_id in _consumer_unique_ids(self._data, descriptor.pack_id):
+        consumed = self._consumed(unique_id, descriptor, observer)
+        known = self._known.get(unique_id)
+        if known is not None and (known.shown or consumed):
+            return None
+        carried = (subject.asset_id, element_key(key["fact_id"], key["dimensions"])) in read.carried
+        if not consumed and not (carried and _promoted(fact)):
             return None
         identity = FactIdentity(observer, subject.resource_id, key["fact_id"], key["dimensions"])
         try:
@@ -520,25 +552,41 @@ class _Discovery:
         sensor = SemanticSnapshotSensor(
             self._coordinator, subject.asset_id, key, descriptor, device,
             unique_id=unique_id, component=component)
-        if not sensor.available:
-            return None
         self._known[unique_id] = sensor
-        return sensor
+        if not consumed:
+            return sensor
+        sensor.shown = False
+        entity = self._m2m_entities.get(unique_id)
+        if entity is not None:
+            entity.follow_graph(sensor)
+        return None
+
+    def _consumed(self, unique_id, descriptor, observer) -> bool:
+        """Return whether an M2M consumer shows this element, or owns it on its bound asset."""
+        return (unique_id in self._m2m_entities
+                or unique_id in _consumer_unique_ids(self._data, descriptor.pack_id)
+                or (descriptor.legacy_covered
+                    and observer == _legacy_bound_asset(self._data, descriptor.pack_id)))
 
 
-def setup_semantic_snapshot_sensors(data, entry_id, async_add_entities):
-    """Discover supported keys once, retaining entities through missing/lost reads."""
+def setup_semantic_snapshot_sensors(data, entry_id, async_add_entities, m2m_entities=None):
+    """Discover supported keys once, retaining entities through missing/lost reads.
+
+    ``m2m_entities`` holds the added M2M entities by unique ID; the platform
+    setup fills it and discovery reads it on every update.
+    """
+    m2m_entities = {} if m2m_entities is None else m2m_entities
     coordinator = data.semantic_snapshot_coordinator
     if coordinator is None:
         if not data.semantic_snapshot_attached:
             def setup_when_ready():
-                entities = setup_semantic_snapshot_sensors(data, entry_id, async_add_entities)
+                entities = setup_semantic_snapshot_sensors(data, entry_id, async_add_entities, m2m_entities)
                 if entities:
                     async_add_entities(entities)
 
             data.semantic_snapshot_sensors_setup = setup_when_ready
         return []
-    discovery = _Discovery(data, entry_id, coordinator)
+    discovery = _Discovery(data, entry_id, coordinator, m2m_entities)
     initial = discovery.sensors()
 
     def add_discovered():

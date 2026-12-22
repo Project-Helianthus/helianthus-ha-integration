@@ -11,7 +11,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from semantic_graph_fixtures import LENS, served_read
+from semantic_graph_fixtures import LENS, recorded_reply, served_read
 from test_sensor import _ensure_homeassistant_stubs
 
 _ensure_homeassistant_stubs()
@@ -151,6 +151,19 @@ def test_the_description_lists_the_fields_of_the_schema(name):
     described = dict(re.findall(r"(?m)^    ([a-z_]+):\n      required: (true|false)", section))
     _, schema, _ = offered(Client()).registered[name]
     assert described == {str(key): str(key.required).lower() for key in schema}
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda reply: reply["facts"].append(reply["facts"][0]),
+    lambda reply: reply.update(resources=[]),
+], ids=["duplicate fact", "subject missing"])
+def test_a_lens_with_a_repeated_or_unbound_fact_is_an_invalid_reply(spoil):
+    """The served reply passes unchanged; only the fault makes it invalid."""
+    reply = json.loads(recorded_reply("semantic_lens_composition"))
+    for expected in (reply, {"error": {"code": "INVALID_REPLY"}}):
+        hass = offered(Client(change=reply))
+        assert hass.call("get_lens", config_entry_id="entry-1", **CALLS["get_lens"][1]) == expected
+        spoil(reply)
 
 
 def test_a_catalog_with_a_wrong_type_in_an_unused_member_is_an_invalid_reply():

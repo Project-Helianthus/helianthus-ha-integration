@@ -512,8 +512,9 @@ def test_semantic_snapshot_entities_come_first_with_unchanged_arguments(monkeypa
 
     received: list[tuple] = []
 
-    def _fake_snapshot_setup(data, entry_id, async_add_entities):  # noqa: ANN001, ANN202
-        received.append((data, entry_id, async_add_entities))
+    def _fake_snapshot_setup(data, entry_id, async_add_entities, m2m_entities):  # noqa: ANN001, ANN202
+        assert m2m_entities == {}
+        received.append((data, entry_id, async_add_entities, m2m_entities))
         return [_SnapshotEntity()]
 
     monkeypatch.setattr(semantic_snapshot_sensors, "setup_semantic_snapshot_sensors", _fake_snapshot_setup)
@@ -526,7 +527,10 @@ def test_semantic_snapshot_entities_come_first_with_unchanged_arguments(monkeypa
     entry = _FakeEntry(ENTRY_ID, payload)
     asyncio.run(sensor_platform.async_setup_entry(_FakeHass(), entry, _add))
 
-    assert received == [(entry.runtime_data, ENTRY_ID, _add)]
+    # The mapping then holds every added M2M entity by unique ID.
+    m2m_classes = tuple(getattr(sensor_platform, family[2]) for family in M2M_FAMILIES.values())
+    m2m = {entity._attr_unique_id: entity for entity in calls[0] if isinstance(entity, m2m_classes)}
+    assert m2m and received == [(entry.runtime_data, ENTRY_ID, _add, m2m)]
     assert len(calls) == 1
     assert _identities(calls[0]) == [
         ("_SnapshotEntity", "entry-1-semantic-sentinel"),

@@ -2,7 +2,7 @@
 
 The integration finds every promoted resource by itself. It reads the
 gateway's resource graph, creates one Home Assistant device per equipment
-resource, and creates one sensor per admitted reading. No option selects
+resource, and creates one sensor per promoted element that a lens carries. No option selects
 assets. The typed detail read is described in the
 [semantic snapshot consumer](semantic-snapshot-consumer.md). The API contract
 is in the [Helianthus docs](https://github.com/Project-Helianthus/helianthus-docs/tree/main/api).
@@ -27,7 +27,8 @@ without an option change and without a reload.
 
 The decoders are strict. An unknown member, a wrong type, a duplicate ID or a
 broken reference fails the document with an error that names the member. This
-includes the members that the integration does not use. One malformed reading is
+includes the members that the integration does not use. A lens that repeats a
+fact, or that carries a fact without its subject resource, also fails. One malformed reading is
 the exception; see [Admission](#admission). A lens
 result without resources is valid. When the recorded schema omits one of the
 four roots, the consumer is unsupported for this connection. It logs one
@@ -54,7 +55,10 @@ entry ID and the resource ID. The model comes from the resource kind.
   refer to it.
 - A component whose equipment is not in the lens result gets no entity.
 
-The PV and storage M2M entities use the same device identifiers. The EVSE M2M
+The PV and storage M2M entities use the same device identifiers. When the graph
+serves the element of such an entity, the entity belongs to the device that the
+equipment composition gives. An entity that Home Assistant added earlier moves
+to that device in the entity registry. The EVSE M2M
 reply contains no graph resource, so the EVSE M2M entities keep the device of
 their configured asset.
 
@@ -72,7 +76,8 @@ replaced resource has a new resource ID and gets new entities.
 The PV and storage M2M consumers use the same identity, so an element has one
 entity even when both paths find it. When the M2M consumer has a descriptor of
 the element, that consumer decides the value, the unit, the device class and
-the state class. Otherwise the graph decides them. If the graph created the
+the state class. Otherwise the graph decides them. The graph decides the
+admission and the device in both cases; see [Admission](#admission). If the graph created the
 entity first, the entity changes to the M2M reading when the descriptor
 appears. The order of discovery and a restart do not change the result.
 
@@ -124,9 +129,21 @@ home asset that the listing gives for its resource. When that source loses its
 value, the entity becomes unavailable. It does not show the value of another
 source. A stale PV or storage M2M reading also makes its entity unavailable.
 
+An element gets its entity when a lens carries it and a source promotes it. A
+first reading that is stale, conflicting or malformed gives an unavailable
+entity, not a missing one. An element whose unit is not in the catalog or in a
+static row waits for the first reading that names the unit.
+
+A PV or storage M2M entity is also unavailable when a lens of the newest cut
+carries its fact and the rules above refuse the reading, or when the cut does
+not include the asset. When the graph read fails, or when no lens carries the
+fact, the graph decides nothing and the M2M reading alone counts.
+
 One invalid reading makes only its own entity unavailable. This includes a
 reading with a missing or malformed member. The log names the element and the
-reason once, and the entity recovers with the next valid reading. A malformed
+reason once, and the entity recovers with the next valid reading. An element
+whose first reading has a malformed quality gets its entity later, because the
+quality tells whether the element is promoted. A malformed
 candidate ID, key or revision still fails the document, because the reading
 cannot be joined to its fact.
 

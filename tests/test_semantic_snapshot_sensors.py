@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from decimal import Decimal, localcontext
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -547,7 +548,7 @@ def test_fact_without_a_listed_resource_creates_no_entity():
 
 
 @pytest.mark.parametrize("axis", ["qualification", "promotion", "value", "source", "freshness"])
-def test_discovery_waits_for_first_admitted_reading(axis):
+def test_discovery_waits_for_the_promotion_of_an_element_but_not_for_its_reading(axis):
     admitted = readable(*ROWS[0])
     rejected = deepcopy(admitted)
     candidate = rejected["snapshot"]["facts"][0]["candidates"][0]
@@ -562,13 +563,15 @@ def test_discovery_waits_for_first_admitted_reading(axis):
     else:
         rejected["evaluation"]["facts"][0]["freshness"] = "unknown"
     client, coordinator, _, entities = setup([rejected])
-    assert shared(entities) == []
+    first = shared(entities)
+    assert len(first) == (0 if axis in ("qualification", "promotion") else 1)
+    assert not any(entity.available or entity.native_value is not None for entity in first)
     refresh(coordinator)
-    assert shared(entities) == []
+    assert shared(entities) == first
     client.payload = {"semantic_snapshot": {"assets": [admitted]}}
     refresh(coordinator)
     sensor, = shared(entities)
-    assert sensor.available
+    assert sensor.available and first in ([], [sensor])
     refresh(coordinator)
     assert shared(entities) == [sensor]
     client.payload = {"semantic_snapshot": {"assets": [rejected]}}
@@ -828,9 +831,10 @@ def test_the_discovery_order_and_a_restart_never_change_the_one_entity_of_an_ele
     assert entities_of_elements(entities) == [first]
 
     consumer_first = _Consumer(empty)
-    withheld = deepcopy(record)
-    withheld["evaluation"]["facts"][0].update(freshness="stale")
-    client, coordinator, _, entities = setup([withheld], {key: consumer_first})
+    unpromoted = deepcopy(record)
+    _candidate(unpromoted)["quality"].update(promotion="unpromoted")
+    client, coordinator, _, entities = setup([unpromoted], {key: consumer_first})
+    assert entities_of_elements(entities) == []
     consumer_first.publish(data(Decimal(7)))
     client.payload = {"semantic_snapshot": {"assets": [record]}}
     refresh(coordinator)
@@ -839,13 +843,116 @@ def test_the_discovery_order_and_a_restart_never_change_the_one_entity_of_an_ele
     restarted = _Consumer(data(Decimal(7)))
     after_restart, = entities_of_elements(setup([record], {key: restarted})[3])
 
+    assert not isinstance(second, SemanticSnapshotSensor)
     assert first.native_value == Decimal(7)
     assert _shown(first) == _shown(second) == _shown(after_restart)
+    assert first.device_info["identifiers"] == {resource_device_identifier("entry-1", resource)}
+    assert first.device_info == second.device_info == after_restart.device_info
     # A stale reading of the consumer is never replaced by the reading of the graph.
     for consumer in (graph_first, consumer_first, restarted):
         consumer.publish(data(Decimal(7), "STALE"))
     assert not first.available and first.native_value is None
     assert _shown(first) == _shown(second) == _shown(after_restart)
+
+
+def _stale(row):
+    row["evaluation"]["facts"][0].update(freshness="stale")
+
+
+def _conflicted(row):
+    row["snapshot"]["facts"][0]["conflicts"] = [{
+        "conflict_id": "conflict:synthetic", "kind": "value", "state": "open", "evidence": [],
+        "candidates": [_candidate(row)["candidate_id"]]}]
+
+
+@pytest.mark.parametrize("withhold", [
+    _stale, _conflicted, lambda row: _quantity(row).update(unit="unit.volt"), lambda row: _candidate(row).pop("value"),
+], ids=["stale", "conflict", "wrong unit", "malformed"])
+@pytest.mark.parametrize("graph_first", [True, False])
+@pytest.mark.parametrize("family", list(SHARED_WITH_CONSUMER))
+def test_a_reading_that_the_cut_withholds_is_unavailable_while_the_consumer_reads_fresh(
+        family, graph_first, withhold):
+    key, data, empty, row, resource = SHARED_WITH_CONSUMER[family]
+    record = _as_asset(readable(*row, number="36", exponent=0), "asset:observer", resource=resource)
+    withheld = deepcopy(record)
+    withhold(withheld)
+    consumer = _Consumer(empty if graph_first else data(Decimal(7)))
+    client, coordinator, _, entities = setup([withheld], {key: consumer})
+    consumer.publish(data(Decimal(7)))
+    entity, = entities_of_elements(entities)
+    assert isinstance(entity, SemanticSnapshotSensor) is graph_first
+    assert not entity.available and entity.native_value is None
+    client.payload = {"semantic_snapshot": {"assets": [record]}}
+    refresh(coordinator)
+    assert entity.available and entity.native_value == Decimal(7)
+    client.payload = {"semantic_snapshot": {"assets": [withheld]}}
+    refresh(coordinator)
+    assert not entity.available and entity.native_value is None
+    assert entities_of_elements(entities) == [entity]
+
+
+@pytest.mark.parametrize("graph_first", [True, False])
+def test_a_cut_that_decides_nothing_leaves_the_reading_to_the_consumer(graph_first):
+    """Cases: no lens carries the fact, and the graph read fails."""
+    key, data, empty, row, resource = SHARED_WITH_CONSUMER["storage"]
+    record = _as_asset(readable(*row), "asset:observer", resource=resource)
+    consumer = _Consumer(empty if graph_first else data(Decimal(7)))
+    client, coordinator, _, entities = setup([record], {key: consumer})
+    consumer.publish(data(Decimal(7)))
+    entity, = entities_of_elements(entities)
+    client.graph = {"lens_facts": lambda facts: []}
+    refresh(coordinator)
+    assert coordinator.last_update_success and coordinator.data.carried == frozenset()
+    assert entity.available and entity.native_value == Decimal(7)
+    client.payload = RuntimeError("synthetic read failure")
+    refresh(coordinator)
+    assert not coordinator.last_update_success
+    assert entity.available and entity.native_value == Decimal(7)
+
+
+@pytest.mark.parametrize("added_first", [True, False])
+def test_an_added_consumer_entity_joins_the_device_that_the_graph_names(monkeypatch, added_first):
+    """Fields varied: whether Home Assistant adds the entity before or after the graph serves its element."""
+    async def added(self):
+        return None
+
+    moves = []
+    entities_module = ModuleType("homeassistant.helpers.entity_registry")
+    entities_module.async_get = lambda hass: SimpleNamespace(
+        async_update_entity=lambda entity_id, **changes: moves.append((entity_id, changes)))
+    monkeypatch.setitem(sys.modules, entities_module.__name__, entities_module)
+    monkeypatch.setattr(sys.modules["homeassistant.helpers"], "entity_registry", entities_module, raising=False)
+    monkeypatch.setattr(device_registry, "async_get", lambda hass: SimpleNamespace(
+        async_get_or_create=lambda **device: SimpleNamespace(id=next(iter(device["identifiers"]))[1])))
+    monkeypatch.setattr(sensor_platform.CoordinatorEntity, "async_added_to_hass", added, raising=False)
+
+    key, data, _, row, resource = SHARED_WITH_CONSUMER["pv"]
+    record = _as_asset(readable(*row), "asset:observer", resource=resource)
+    empty_cut = _as_asset(readable(*ROWS[1]), "asset:other")
+    client, coordinator, _, entities = setup([empty_cut], {key: _Consumer(data(Decimal(7)))})
+    entity, = [e for e in entities if isinstance(e, sensor_platform.HelianthusPVM2MSensor)]
+    inverter = resource_device_identifier("entry-1", "resource:inverter")
+    system = resource_device_identifier("entry-1", resource)
+    assert entity.device_info["identifiers"] == {inverter}
+    written = []
+    entity.hass = None
+    entity.registry_entry = SimpleNamespace(entity_id="sensor.synthetic", device_id=inverter[1])
+    entity.async_write_ha_state = lambda: written.append(entity.available)
+    entity.async_on_remove = lambda remove: None
+    if added_first:
+        asyncio.run(entity.async_added_to_hass())
+    assert moves == []
+    client.payload = {"semantic_snapshot": {"assets": [empty_cut, record]}}
+    refresh(coordinator)
+    if not added_first:
+        assert moves == [] and written == []
+        asyncio.run(entity.async_added_to_hass())
+    assert moves == [("sensor.synthetic", {"device_id": system[1]})]
+    assert entity.device_info["identifiers"] == {system}
+    _stale(record)
+    written.clear()
+    refresh(coordinator)
+    assert written == [False]
 
 
 def entities_of_elements(entities):
@@ -937,9 +1044,12 @@ def test_one_malformed_reading_leaves_its_siblings_available_and_is_logged_once(
         assert sibling.available and sibling.native_value == Decimal("12.5")
     warning, = [entry.getMessage() for entry in caplog.records if "reading unavailable" in entry.getMessage()]
     assert "pv.dc.power" in warning
-    # A new setup finds the valid sibling only, and the recovered reading later.
+    # A new setup finds the element without a value. Without a decoded quality
+    # nothing says that the element is promoted, so it waits for the next reading.
     client, coordinator, _, entities = setup(malformed)
-    assert [entity.descriptor.fact_id for entity in shared(entities)] == ["storage.pack.power"]
+    unread = [] if "validity" not in _candidate(malformed[0])["quality"] else [("pv.dc.power", False)]
+    assert [(entity.descriptor.fact_id, entity.available) for entity in shared(entities)] == [
+        *unread, ("storage.pack.power", True)]
     client.payload = {"semantic_snapshot": {"assets": records}}
     refresh(coordinator)
     assert [entity.available for entity in shared(entities)] == [True, True]

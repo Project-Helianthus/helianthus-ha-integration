@@ -27,6 +27,7 @@ class SemanticRead:
 
     ``readable`` holds the observing asset and the element key of every fact
     that a lens of the cut carries fresh, available and without conflict.
+    ``carried`` holds every fact that a lens of the cut carries, in any state.
     """
 
     listing: ResourcePage
@@ -34,6 +35,7 @@ class SemanticRead:
     catalog: CatalogMetadata
     assets: tuple[Mapping[str, Any], ...]
     readable: frozenset[tuple[str, str]]
+    carried: frozenset[tuple[str, str]]
 
 
 class SemanticSnapshotCoordinator:
@@ -136,9 +138,12 @@ class SemanticSnapshotCoordinator:
             if asset["snapshot"] is not None and asset["snapshot"]["snapshot_id"] != listed[asset["asset_id"]]:
                 raise GraphReadError("semantic read: asset detail comes from a different cut")
         self._report_withheld(withheld)
-        readable = frozenset((fact.asset_id, element_key(fact.element_id, fact.dimensions))
-                             for lens in lenses for fact in lens.facts if fact.readable)
-        return SemanticRead(listing, lenses[0], catalog, tuple(assets), readable)
+        facts = {(fact.asset_id, element_key(fact.element_id, fact.dimensions), fact.readable)
+                 for lens in lenses for fact in lens.facts}
+        return SemanticRead(
+            listing, lenses[0], catalog, tuple(assets),
+            readable=frozenset((asset_id, element) for asset_id, element, readable in facts if readable),
+            carried=frozenset((asset_id, element) for asset_id, element, _ in facts))
 
     def _report_withheld(self, withheld: Mapping[str, str]) -> None:
         """Log each element once, when its reading becomes malformed."""
