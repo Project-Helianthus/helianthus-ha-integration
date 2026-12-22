@@ -13,6 +13,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .admission import assert_admission_trusted, status_admission_trusted
+from .coordinator_ebusreg import call_ebus_method
 from .entity_updates import async_write_entity_state_if_enabled
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
 
@@ -20,18 +21,18 @@ if TYPE_CHECKING:
     from .entry_runtime import HelianthusConfigEntry
 
 _SET_SYSTEM_CONFIG_MUTATION = """
-mutation SetSystemConfig($field: String!, $value: String!) {
-  set_system_config(field: $field, value: $value) {
-    success
+mutation SetSystemConfig($key: member_key_input!, $input: String) {
+  ebusreg_call(key: $key, input: $input) {
+    native
     error
   }
 }
 """
 
 _SET_BOILER_CONFIG_MUTATION = """
-mutation SetBoilerConfig($field: String!, $value: String!) {
-  set_boiler_config(field: $field, value: $value) {
-    success
+mutation SetBoilerConfig($key: member_key_input!, $input: String) {
+  ebusreg_call(key: $key, input: $input) {
+    native
     error
   }
 }
@@ -231,11 +232,12 @@ class HelianthusSystemText(CoordinatorEntity, TextEntity):
 
         variables = {"field": self._field.write_key, "value": value}
         try:
-            payload = await self._client.mutation(_SET_SYSTEM_CONFIG_MUTATION, variables)
+            result = await call_ebus_method(
+                self._client, _SET_SYSTEM_CONFIG_MUTATION, "set_system_config", variables
+            )
         except (GraphQLClientError, GraphQLResponseError) as exc:
             raise HomeAssistantError(f"Helianthus write failed: {exc}") from exc
 
-        result = payload.get("set_system_config") if isinstance(payload, dict) else None
         if isinstance(result, dict) and result.get("success"):
             await self.coordinator.async_request_refresh()
             return
@@ -312,11 +314,12 @@ class HelianthusBoilerText(CoordinatorEntity, TextEntity):
 
         variables = {"field": self._field.write_key, "value": value_clean}
         try:
-            payload = await self._client.mutation(_SET_BOILER_CONFIG_MUTATION, variables)
+            result = await call_ebus_method(
+                self._client, _SET_BOILER_CONFIG_MUTATION, "set_boiler_config", variables
+            )
         except (GraphQLClientError, GraphQLResponseError) as exc:
             raise HomeAssistantError(f"Helianthus write failed: {exc}") from exc
 
-        result = payload.get("set_boiler_config") if isinstance(payload, dict) else None
         if isinstance(result, dict) and result.get("success"):
             await self.coordinator.async_request_refresh()
             return
@@ -412,11 +415,12 @@ class HelianthusInstallerMenuCodeText(CoordinatorEntity, TextEntity):
 
         variables = {"field": self._field.key, "value": str(numeric)}
         try:
-            payload = await self._client.mutation(self._mutation, variables)
+            result = await call_ebus_method(
+                self._client, self._mutation, self._mutation_key, variables
+            )
         except (GraphQLClientError, GraphQLResponseError) as exc:
             raise HomeAssistantError(f"Helianthus write failed: {exc}") from exc
 
-        result = payload.get(self._mutation_key) if isinstance(payload, dict) else None
         if isinstance(result, dict) and result.get("success"):
             await self.coordinator.async_request_refresh()
             return

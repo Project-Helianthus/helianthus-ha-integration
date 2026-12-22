@@ -8,6 +8,7 @@ import types
 
 import pytest
 
+from ebusreg_fixtures import EbusListingClient, call_reply, member_call
 from runtime_fixtures import attach_runtime
 
 
@@ -121,13 +122,15 @@ class _FakeEntry:
         attach_runtime(self, runtime_fields)
 
 
-class _FakeClient:
+class _FakeClient(EbusListingClient):
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
     async def mutation(self, query: str, variables: dict):  # noqa: ANN201
-        self.calls.append({"query": query, "variables": variables})
-        return {"invoke": {"ok": True, "error": None}}
+        method, arguments = member_call(query, variables)
+        assert method == "invoke"
+        self.calls.append({"query": query, "variables": arguments})
+        return call_reply({"ok": True, "error": None})
 
 
 def _make_entity(*, admission_trusted: bool = True) -> tuple[HelianthusDhwWaterHeater, _FakeClient]:

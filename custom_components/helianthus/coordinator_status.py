@@ -13,37 +13,40 @@ from .admission import (
     schema_incompatible_admission,
     source_selection_from_status_payload,
 )
+from .coordinator_ebusreg import ebus_instance_absent, lift_ebus_view
 from .gateway_capabilities import GatewayCapabilities, query_field_paths
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
 
 
 QUERY_STATUS = """
 query Status {
-  bus_summary {
-    status {
-      bus_admission {
-        source_selection {
-          state
-          mode
-          outcome
-          reason
-          selected_source
-          failed_source
-          companion_target
-          active_probe {
-            target
-            opcode
-            status
-          }
-          retryable
-          next_action
-          last_successful_source
-          automatic_retry_scheduled
-          rejected_candidates {
-            source
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    bus_summary {
+      status {
+        bus_admission {
+          source_selection {
+            state
+            mode
+            outcome
             reason
-            occupancy_state
-            evidence_provenance
+            selected_source
+            failed_source
+            companion_target
+            active_probe {
+              target
+              opcode
+              status
+            }
+            retryable
+            next_action
+            last_successful_source
+            automatic_retry_scheduled
+            rejected_candidates {
+              source
+              reason
+              occupancy_state
+              evidence_provenance
+            }
           }
         }
       }
@@ -112,9 +115,10 @@ class HelianthusStatusCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]
             query = QUERY_STATUS_MINIMAL
             untrusted = True
         try:
-            payload = await self._client.execute(query)
+            payload = lift_ebus_view(await self._client.execute(query))
         except GraphQLResponseError as exc:
-            raise UpdateFailed(str(exc)) from exc
+            payload = await self._status_without_instance(exc)
+            untrusted = True
         except GraphQLClientError as exc:
             raise UpdateFailed(str(exc)) from exc
         if untrusted:
@@ -139,3 +143,16 @@ class HelianthusStatusCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]
             "admission": admission,
             "raw_admission": admission,
         }
+
+    async def _status_without_instance(self, rejection: GraphQLResponseError) -> Any:
+        """Read the daemon and adapter status alone when no eBUS instance serves the view.
+
+        The gateway rejects the whole status document then. Any other rejection fails the
+        update.
+        """
+        if not await ebus_instance_absent(self._client):
+            raise UpdateFailed(str(rejection)) from rejection
+        try:
+            return await self._client.execute(QUERY_STATUS_MINIMAL)
+        except GraphQLClientError as exc:
+            raise UpdateFailed(str(exc)) from exc

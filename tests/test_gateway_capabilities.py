@@ -24,8 +24,10 @@ from custom_components.helianthus.gateway_capabilities import (
     domain_queries,
     unsupported_domain_paths,
 )
-from custom_components.helianthus.graphql import SCHEMA_INTROSPECTION_QUERY
+from custom_components.helianthus.graphql import SCHEMA_INTROSPECTION_QUERY, GraphQLRequestError
+from ebusreg_fixtures import REPLIES, VIEW, EbusListingClient, view_response
 from entry_setup_harness import config_entry, install_harness, install_module, run
+from test_coordinator_status import without_path
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "gateway_query_schema_introspection.json"
 _DEVICE_FIELDS = ("part_number", "serial_number", "mac_address", "addresses")
@@ -43,11 +45,11 @@ def _fixture() -> dict:
 
 
 def _without_device_field(payload: dict, field: str) -> dict:
-    """Return a copy of an introspection payload whose device type lacks ``field``."""
+    """Return a copy of an introspection payload whose view device type lacks ``field``."""
     updated = copy.deepcopy(payload)
     removed = 0
     for item in updated["__schema"]["types"]:
-        if not isinstance(item, dict) or item.get("name") != "device":
+        if not isinstance(item, dict) or item.get("name") != "ebusreg_device":
             continue
         fields = item.get("fields")
         item["fields"] = [entry for entry in fields if entry.get("name") != field]
@@ -86,17 +88,17 @@ def test_every_domain_query_path_is_offered() -> None:
         assert paths, domain
         assert set(paths) <= capabilities.paths
     expected = (
-        "devices.part_number",
+        f"{VIEW}.devices.part_number",
         "daemon_status.initiator_address",
-        "zones.config.zone_holiday_start_date",
-        "energy_totals.gas.dhw.monthly",
-        "circuits.state.circuit_pump_unknown_8",
-        "radio_devices.device_paired",
-        "fm5_semantic_mode",
-        "system.config.dhw_outdoor_bivalence_temperature_limit_bound.min_c",
-        "boiler_status.state.flame_active",
-        "schedules.programs.days.slots.temperature_c",
-        "adapter_hardware_info.firmware_version",
+        f"{VIEW}.zones.config.zone_holiday_start_date",
+        f"{VIEW}.energy_totals.gas.dhw.monthly",
+        f"{VIEW}.circuits.state.circuit_pump_unknown_8",
+        f"{VIEW}.radio_devices.device_paired",
+        f"{VIEW}.fm5_semantic_mode",
+        f"{VIEW}.system.config.dhw_outdoor_bivalence_temperature_limit_bound.min_c",
+        f"{VIEW}.boiler_status.state.flame_active",
+        f"{VIEW}.schedules.programs.days.slots.temperature_c",
+        f"{VIEW}.adapter_hardware_info.firmware_version",
     )
     assert set(expected) <= capabilities.paths
 
@@ -120,7 +122,7 @@ def test_a_removed_device_field_stops_setup_and_names_the_path(monkeypatch, capl
     """
     raw = _fixture()
     payload = _without_device_field(raw["response"], field)
-    path = f"devices.{field}"
+    path = f"{VIEW}.devices.{field}"
     client, setup, entry = _setup(monkeypatch, payload)
     install_module(
         monkeypatch,
@@ -139,6 +141,62 @@ def test_a_removed_device_field_stops_setup_and_names_the_path(monkeypatch, capl
     message = records[0].getMessage()
     assert "unavailable" in message and path in message
     assert client.queries == [raw["document"]]
+
+
+class _ListingClient(_RecordingClient):
+    """Answers discovery and lists ``members`` for the eBUS instance."""
+
+    def __init__(self, response: dict, members: object) -> None:
+        super().__init__(response)
+        self.members = members
+
+    async def query(self, document: str, variables: dict | None = None) -> object:
+        if variables is None:
+            return REPLIES["instances"]
+        if isinstance(self.members, Exception):
+            raise self.members
+        return self.members
+
+
+_NO_MEMBERS = {"tree_list": {"entries": []}}
+
+
+@pytest.mark.parametrize(
+    ("removed", "members"),
+    [
+        (VIEW, REPLIES["members"]),
+        (VIEW, GraphQLRequestError("synthetic transport failure")),
+        (VIEW, {}),
+        (f"{VIEW}.zones", _NO_MEMBERS),
+        ("daemon_status.initiator_address", _NO_MEMBERS),
+    ],
+    ids=["served instance", "failed listing", "malformed listing", "offered view", "gateway root"],
+)
+def test_a_missing_path_is_refused_unless_the_whole_instance_is_absent(
+    monkeypatch, removed: str, members: object
+) -> None:
+    """Varied: the missing path and the listing. Each case misses one condition of absence.
+
+    Accepting a missing view without the listing, on a listing that was not read, for a view
+    that lacks one field, or for a field of the gateway's own roots fails one case.
+    """
+    install_module(
+        monkeypatch, "homeassistant.exceptions", ConfigEntryNotReady=ConfigEntryNotReadyError
+    )
+    response = without_path(_fixture()["response"], removed)
+    if removed == "daemon_status.initiator_address":
+        response = without_path(response, VIEW)
+    with pytest.raises(ConfigEntryNotReadyError) as caught:
+        asyncio.run(async_discover_gateway_capabilities(_ListingClient(response, members)))
+    assert removed in str(caught.value)
+
+
+def test_a_missing_view_is_accepted_while_the_instance_serves_nothing() -> None:
+    response = without_path(_fixture()["response"], VIEW)
+    client = _ListingClient(response, _NO_MEMBERS)
+    capabilities = asyncio.run(async_discover_gateway_capabilities(client))
+    assert VIEW not in capabilities.paths
+    assert "daemon_status.initiator_address" in capabilities.paths
 
 
 def _coordinator_stubs() -> None:
@@ -165,7 +223,7 @@ def _coordinator_stubs() -> None:
     home.helpers = helpers
 
 
-class _ScriptedClient:
+class _ScriptedClient(EbusListingClient):
     def __init__(self, actions: list[object]) -> None:
         self._actions = list(actions)
         self.calls: list[str] = []
@@ -175,7 +233,7 @@ class _ScriptedClient:
         action = self._actions.pop(0)
         if isinstance(action, Exception):
             raise action
-        return action
+        return view_response(query, action)
 
 
 def _update_failed():
@@ -203,19 +261,26 @@ def _bound_coordinator(actions: list[object]):
 def test_schema_drift_fails_the_update_and_reloads_once(field: str) -> None:
     """Fields varied: part_number, serial_number, mac_address, addresses.
 
-    Each field is the last component of a device path the recorded schema
-    offers. A second query, a second reload, or a reload for a different path
-    fails one assertion.
+    Each field is the last component of a device path that the recorded schema
+    offers in the query view. The recorded schema has no ``devices`` root: a
+    path taken from that root finds no offered field, so the update names no
+    path and requests no reload. A second query, a second reload, or a reload
+    for a different path fails one assertion.
     """
     from custom_components.helianthus.graphql import GraphQLResponseError
 
     error = GraphQLResponseError(
-        [{"message": f'Cannot query field "{field}" on type "device".'}]
+        [{"message": f'Cannot query field "{field}" on type "ebusreg_device".'}]
     )
     coordinator, query = _bound_coordinator([error, error])
     reloads: list[str] = []
-    coordinator.bind_schema_drift(coordinator._capabilities, reloads.append)
-    path = f"devices.{field}"
+    capabilities = capabilities_from_introspection(
+        without_path(_fixture()["response"], "devices")
+    )
+    path = f"{VIEW}.devices.{field}"
+    assert path in capabilities.paths
+    assert f"devices.{field}" not in capabilities.paths
+    coordinator.bind_schema_drift(capabilities, reloads.append)
     failed = _update_failed()
     with pytest.raises(failed) as first:
         asyncio.run(coordinator._async_update_data())
@@ -224,6 +289,28 @@ def test_schema_drift_fails_the_update_and_reloads_once(field: str) -> None:
         asyncio.run(coordinator._async_update_data())
     assert reloads == [path]
     assert coordinator._client.calls == [query, query]
+
+
+def test_a_rejection_of_a_field_offered_only_at_the_former_root_does_not_reload() -> None:
+    """The offered path is varied from the query view to the former ``devices`` root.
+
+    Matching a rejection against the former root reloads for a document that
+    does not select it, and fails this test.
+    """
+    from custom_components.helianthus.graphql import GraphQLResponseError
+
+    message = 'Cannot query field "part_number" on type "ebusreg_device".'
+    coordinator, query = _bound_coordinator([GraphQLResponseError([{"message": message}])])
+    reloads: list[str] = []
+    capabilities = capabilities_from_introspection(
+        without_path(_fixture()["response"], f"{VIEW}.devices")
+    )
+    assert "devices.part_number" in capabilities.paths
+    coordinator.bind_schema_drift(capabilities, reloads.append)
+    with pytest.raises(_update_failed()):
+        asyncio.run(coordinator._async_update_data())
+    assert reloads == []
+    assert coordinator._client.calls == [query]
 
 
 def test_a_response_error_that_names_no_offered_field_does_not_reload() -> None:

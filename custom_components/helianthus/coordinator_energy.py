@@ -10,6 +10,7 @@ from typing import Any
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .coordinator_availability import hold_last_known_energy_totals
+from .coordinator_ebusreg import lift_ebus_view
 from .coordinator_merge import (
     normalize_energy_totals_payload as _normalize_energy_totals_payload,
 )
@@ -18,10 +19,12 @@ from .graphql import GraphQLClient, GraphQLClientError
 
 QUERY_ENERGY = """
 query Energy {
-  energy_totals {
-    gas { dhw { today yearly monthly } climate { today yearly monthly } }
-    electric { dhw { today yearly monthly } climate { today yearly monthly } }
-    solar { dhw { today yearly monthly } climate { today yearly monthly } }
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    energy_totals {
+      gas { dhw { today yearly monthly } climate { today yearly monthly } }
+      electric { dhw { today yearly monthly } climate { today yearly monthly } }
+      solar { dhw { today yearly monthly } climate { today yearly monthly } }
+    }
   }
 }
 """
@@ -49,7 +52,7 @@ class HelianthusEnergyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
-            payload = await self._client.execute(QUERY_ENERGY)
+            payload = lift_ebus_view(await self._client.execute(QUERY_ENERGY))
         except GraphQLClientError:
             return self._hold_last_valid_energy_totals()
 

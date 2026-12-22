@@ -20,6 +20,7 @@ from custom_components.helianthus.gateway_capabilities import (
     query_field_paths,
 )
 from custom_components.helianthus.graphql import GraphQLClientError, GraphQLResponseError
+from ebusreg_fixtures import view_paths
 from test_coordinator_status import (
     COMPONENT,
     _ScriptedClient,
@@ -30,7 +31,7 @@ from test_coordinator_status import (
     without_path,
 )
 
-CIRCUIT_PATHS = (
+CIRCUIT_PATHS = view_paths(
     "circuits",
     "circuits.index",
     "circuits.circuit_type",

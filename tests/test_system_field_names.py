@@ -13,7 +13,6 @@ value from the published field, with its unique ID keyed on that name.
 """
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
 from pathlib import Path
@@ -21,6 +20,7 @@ import re
 
 import pytest
 
+from ebusreg_fixtures import VIEW, subscription_paths
 from test_coordinator import (
     GraphQLResponseError,
     QUERY_BOILER,
@@ -47,15 +47,6 @@ from test_fan import fan_platform
 from test_valve import valve_platform
 
 FIXTURE = Path(__file__).parent / "fixtures" / "gateway_register_derived_names.json"
-SUBSCRIPTIONS_SOURCE = (
-    Path(__file__).resolve().parents[1] / "custom_components" / "helianthus" / "subscriptions.py"
-)
-SUBSCRIPTIONS = next(
-    ast.literal_eval(node.value)
-    for node in ast.parse(SUBSCRIPTIONS_SOURCE.read_text(encoding="utf-8")).body
-    if isinstance(node, ast.Assign)
-    and any(isinstance(t, ast.Name) and t.id == "SUBSCRIPTIONS" for t in node.targets)
-)
 TABLE = json.loads(FIXTURE.read_text(encoding="utf-8"))
 
 # GraphQL object -> (plane, bucket under the plane root).
@@ -140,14 +131,14 @@ DOCUMENTS = (
     QUERY_BOILER,
     coordinator_boiler.QUERY_BOILER_INSTALLER,
     coordinator_boiler.QUERY_BOILER_SENSITIVE,
-    SUBSCRIPTIONS["boiler"],
+    " ".join(sorted(subscription_paths("boiler"))),
 )
 
 
 def _leaf_paths(document: str) -> set[str]:
     """Dotted paths of the fields a GraphQL document selects."""
     body = document[document.index("{") + 1 : document.rindex("}")]
-    tokens = re.findall(r"\w+|[{}]", body)
+    tokens = re.findall(r"\w+|[{}]", re.sub(r"\([^)]*\)", "", body))
     stack: list[str] = []
     paths: set[str] = set()
     for index, token in enumerate(tokens):
@@ -163,7 +154,7 @@ def _leaf_paths(document: str) -> set[str]:
 
 
 def _path(field: dict) -> str:
-    return f"{ROOTS[field['plane']]}.{field['bucket']}.{field['name']}"
+    return f"{VIEW}.{ROOTS[field['plane']]}.{field['bucket']}.{field['name']}"
 
 
 def test_fixture_is_the_gateway_register_name_table() -> None:
@@ -192,7 +183,7 @@ def test_no_document_requests_a_previous_published_name(document) -> None:  # no
 
 
 def test_boiler_subscription_requests_the_published_flow_temperature() -> None:
-    paths = _leaf_paths(SUBSCRIPTIONS["boiler"])
+    paths = subscription_paths("boiler")
     assert "boiler_status_update.state.flow_temperature" in paths
     assert "boiler_status_update.state.flow_temperature_c" not in paths
 

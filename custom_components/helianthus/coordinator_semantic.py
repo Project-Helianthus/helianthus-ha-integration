@@ -9,58 +9,61 @@ from typing import Any
 
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from .coordinator_ebusreg import ebus_instance_absent, lift_ebus_view
 from .gateway_capabilities import GatewayCapabilities, query_field_paths
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
 
 
 QUERY_SEMANTIC_PROMOTED = """
 query Semantic {
-  zones {
-    id
-    name
-    state {
-      zone_room_temperature
-      zone_room_humidity
-      hvac_action
-      zone_special_function_mode
-      heating_demand_pct
-      zone_valve_position
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    zones {
+      id
+      name
+      state {
+        zone_room_temperature
+        zone_room_humidity
+        hvac_action
+        zone_special_function_mode
+        heating_demand_pct
+        zone_valve_position
+      }
+      config {
+        operating_mode
+        operation_mode_changeable
+        source_label
+        preset
+        target_temp_c
+        allowed_modes
+        circuit_type
+        associated_circuit
+        room_temperature_zone_mapping
+        quick_veto
+        zone_room_temperature_setpoint_at_quick_veto
+        zone_quick_veto_time
+        quick_veto_expiry
+        zone_holiday_start_date
+        zone_holiday_end_date
+        zone_room_temperature_setpoint_at_holiday
+        zone_holiday_start_clock_time
+        zone_holiday_end_clock_time
+      }
     }
-    config {
-      operating_mode
-      operation_mode_changeable
-      source_label
-      preset
-      target_temp_c
-      allowed_modes
-      circuit_type
-      associated_circuit
-      room_temperature_zone_mapping
-      quick_veto
-      zone_room_temperature_setpoint_at_quick_veto
-      zone_quick_veto_time
-      quick_veto_expiry
-      zone_holiday_start_date
-      zone_holiday_end_date
-      zone_room_temperature_setpoint_at_holiday
-      zone_holiday_start_clock_time
-      zone_holiday_end_clock_time
-    }
-  }
-  dhw {
-    state {
-      dhw_temperature
-      overrun_active
-      dhw_special_function_mode
-      heating_demand_pct
-    }
-    config {
-      dhw_operating_mode
-      operation_mode_changeable
-      preset
-      dhw_temperature_setpoint
-      dhw_holiday_start_date
-      dhw_holiday_end_date
+    dhw {
+      state {
+        dhw_temperature
+        overrun_active
+        dhw_special_function_mode
+        heating_demand_pct
+      }
+      config {
+        dhw_operating_mode
+        operation_mode_changeable
+        preset
+        dhw_temperature_setpoint
+        dhw_holiday_start_date
+        dhw_holiday_end_date
+      }
     }
   }
 }
@@ -245,7 +248,7 @@ class HelianthusSemanticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._semantic_domain_absent():
             return {"zones": [], "dhw": None}
         try:
-            payload = await self._client.execute(QUERY_SEMANTIC_PROMOTED)
+            payload = lift_ebus_view(await self._client.execute(QUERY_SEMANTIC_PROMOTED))
         except GraphQLResponseError as exc:
             raise UpdateFailed(str(exc)) from exc
         except GraphQLClientError as exc:
@@ -255,4 +258,18 @@ class HelianthusSemanticCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise UpdateFailed(str(exc)) from exc
         if not isinstance(payload, dict):
             payload = {}
+        if await self._instance_left(payload):
+            raise UpdateFailed("the gateway serves no eBUS instance")
         return self._materialize_payload(payload)
+
+    async def _instance_left(self, payload: dict[str, Any]) -> bool:
+        """Return whether the zones and hot water are gone because the instance left.
+
+        The view answers null for both then. The last data stays, because an emptied
+        zone list reloads the whole entry.
+        """
+        if payload.get("zones") or payload.get("dhw") is not None:
+            return False
+        if not self._last_zones and self._last_dhw is None:
+            return False
+        return await ebus_instance_absent(self._client)

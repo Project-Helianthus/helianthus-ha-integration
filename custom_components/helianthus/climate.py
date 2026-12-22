@@ -14,6 +14,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .admission import assert_admission_trusted, status_admission_trusted
+from .coordinator_ebusreg import call_ebus_method
 from .device_ids import build_radio_bus_key, radio_device_identifier
 from .entity_updates import async_write_entity_state_if_enabled
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
@@ -30,14 +31,10 @@ if TYPE_CHECKING:
     from .entry_runtime import HelianthusConfigEntry
 
 _INVOKE_SET_EXT_REGISTER = """
-mutation SetExtRegister($address:Int!, $params:json!){
-  invoke(address:$address, plane:"system", method:"set_ext_register", params:$params){
-    ok
-    error {
-      message
-      code
-      category
-    }
+mutation SetExtRegister($key: member_key_input!, $input: String) {
+  ebusreg_call(key: $key, input: $input) {
+    native
+    error
   }
 }
 """
@@ -576,6 +573,8 @@ class HelianthusZoneClimate(CoordinatorEntity, ClimateEntity):
 
         variables = {
             "address": int(self._regulator_bus_address),
+            "plane": "system",
+            "method": "set_ext_register",
             "params": {
                 "opcode": 0x02,
                 "group": _ZONE_GROUP,
@@ -586,11 +585,12 @@ class HelianthusZoneClimate(CoordinatorEntity, ClimateEntity):
         }
 
         try:
-            payload = await self._client.mutation(_INVOKE_SET_EXT_REGISTER, variables)
+            invoke = await call_ebus_method(
+                self._client, _INVOKE_SET_EXT_REGISTER, "invoke", variables
+            )
         except (GraphQLClientError, GraphQLResponseError) as exc:
             raise HomeAssistantError(f"Helianthus write failed: {exc}") from exc
 
-        invoke = payload.get("invoke") if isinstance(payload, dict) else None
         if not isinstance(invoke, dict):
             raise HomeAssistantError("Helianthus write failed: malformed response")
         if invoke.get("ok"):

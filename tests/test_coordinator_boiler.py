@@ -36,6 +36,7 @@ from custom_components.helianthus.gateway_capabilities import (
     query_field_paths,
 )
 from custom_components.helianthus.graphql import GraphQLResponseError
+from ebusreg_fixtures import view_paths
 from test_coordinator_status import (
     _ScriptedClient,
     assigned_names,
@@ -49,13 +50,13 @@ import test_system
 COMPONENT = Path(__file__).resolve().parents[1] / "custom_components" / "helianthus"
 ENTRY = "entry-1"
 
-INSTALLER_PATHS = (
+INSTALLER_PATHS = view_paths(
     "boiler_status",
     "boiler_status.config",
     "boiler_status.config.installer_phone_number",
     "boiler_status.config.service_time_remaining",
 )
-SENSITIVE_PATHS = (
+SENSITIVE_PATHS = view_paths(
     "boiler_status",
     "boiler_status.config",
     "boiler_status.config.central_heating_pump_mode",

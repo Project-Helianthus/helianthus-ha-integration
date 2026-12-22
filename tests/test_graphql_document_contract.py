@@ -37,11 +37,35 @@ from pathlib import Path
 
 import pytest
 
+from ebusreg_fixtures import KEYS
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_DIR = REPO_ROOT / "custom_components" / "helianthus"
 SCHEMA_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "gateway_graphql_schema.json"
 M2M_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "gateway_m2m_documents.json"
 
+SMOKE_PROFILE = REPO_ROOT / "scripts" / "smoke_profile.py"
+# Native eBUS fields of the gateway's own roots. The driver namespace serves the same data;
+# the gateway removes these fields, and no document may select them while they still exist.
+FORMER_ROOTS = {
+    "query": frozenset({
+        "adapter_hardware_info", "boiler_status", "bus_identification_evidence", "bus_messages",
+        "bus_periodicity", "bus_summary", "circuits", "cylinders", "device", "devices", "dhw",
+        "energy_totals", "fm5_interpretation", "fm5_semantic_mode", "radio_devices", "schedules",
+        "solar", "system", "vaillant_capabilities", "vaillant_error_history", "vaillant_errors",
+        "vaillant_errors_history", "vaillant_live_monitor", "vaillant_live_monitor_session",
+        "vaillant_regulator_capability",
+        "vaillant_service_current", "vaillant_service_history", "zones",
+    }),
+    "mutation": frozenset({
+        "invoke", "set_boiler_config", "set_circuit_config", "set_dhw_time_program",
+        "set_system_config", "set_zone_config", "set_zone_time_program",
+    }),
+    "subscription": frozenset({
+        "boiler_status_update", "broadcast", "dhw_update", "energy_update", "radio_devices_update",
+        "zone_update",
+    }),
+}
 M2M_ROOTS = ("semantic_pv_current", "semantic_storage_current", "semantic_evse_current")
 
 _HEADER = re.compile(r"^\s*(query|mutation|subscription)\b")
@@ -501,6 +525,7 @@ def _with_introspection(schema: dict) -> dict:
             **types[root],
             "fields": {
                 **types[root].get("fields", {}),
+                "__typename": _introspection_field("String!"),
                 "__schema": _introspection_field("__Schema!"),
                 "__type": _introspection_field("__Type", name="String!"),
             },
@@ -590,8 +615,12 @@ def _structural_braces_balanced(text: str) -> bool:
 
 def _literal_documents() -> list[Document]:
     """Every string literal of the package that starts like an operation."""
+    return _documents_of(sorted(PACKAGE_DIR.rglob("*.py")))
+
+
+def _documents_of(paths: list[Path]) -> list[Document]:
     documents: list[Document] = []
-    for path in sorted(PACKAGE_DIR.rglob("*.py")):
+    for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if (
@@ -632,43 +661,16 @@ def _is_m2m(document: Document) -> bool:
     return any(re.search(rf"\b{root}\s*\(", document.text) for root in M2M_ROOTS)
 
 
-# The driver namespace fields the eeBUS client uses, as the gateway's namespace
-# engine declares them. The gateway composes these fields for each request from
-# the drivers it hosts, so its recorded schema does not hold them. They are
+# The driver namespace field the eeBUS client calls, as the gateway's namespace
+# engine declares it. The recorded gateway hosts one eBUS instance and no eeBUS
+# instance, so its schema holds the engine's types and not this field. It is
 # declared here and not written into the recording.
 _DRIVER_NAMESPACE_FIELDS = {
-    "query": {
-        "tree_list": {
-            "type": "tree_page",
-            "args": {"node": "String", "page_size": "Int", "page_token": "String"},
-        }
-    },
     "mutation": {
         "eebusreg_call": {
             "type": "tree_method_result",
             "args": {"key": "member_key_input!", "input": "String"},
         }
-    },
-}
-_DRIVER_NAMESPACE_TYPES = {
-    "member_key_input": {
-        "kind": "input_object",
-        "input_fields": {name: "String!" for name in ("namespace", "instance", "node", "local")},
-    },
-    "tree_page": {"kind": "object", "fields": {"entries": {"type": "[tree_entry!]!"}}},
-    "tree_entry": {"kind": "object", "fields": {"node": {"type": "tree_node"}}},
-    "tree_node": {"kind": "object", "fields": {"descriptor": {"type": "tree_descriptor!"}}},
-    "tree_descriptor": {
-        "kind": "object",
-        "fields": {
-            "ref": {"type": "String!"},
-            "driver": {"type": "String"},
-            "instance": {"type": "String"},
-        },
-    },
-    "tree_method_result": {
-        "kind": "object",
-        "fields": {"native": {"type": "String"}, "error": {"type": "String"}},
     },
 }
 
@@ -680,8 +682,6 @@ def _schema() -> dict:
     for root, fields in _DRIVER_NAMESPACE_FIELDS.items():
         assert not set(fields) & set(schema["types"][root]["fields"]), "recorded: drop the declaration"
         schema["types"][root]["fields"].update(fields)
-    assert not set(_DRIVER_NAMESPACE_TYPES) & set(schema["types"])
-    schema["types"].update(_DRIVER_NAMESPACE_TYPES)
     return schema
 
 
@@ -696,7 +696,7 @@ def test_collection_finds_every_operation_kind() -> None:
 def test_every_graphql_document_is_valid_against_the_recorded_gateway_schema() -> None:
     schema = _schema()
     failures: list[str] = []
-    for document in _literal_documents() + _computed_documents():
+    for document in _literal_documents() + _computed_documents() + _documents_of([SMOKE_PROFILE]):
         if _is_m2m(document):
             continue
         try:
@@ -705,6 +705,53 @@ def test_every_graphql_document_is_valid_against_the_recorded_gateway_schema() -
             problems = [str(error)]
         failures.extend(f"{document.origin}: {problem}" for problem in problems)
     assert not failures, "invalid GraphQL documents:\n" + "\n".join(failures)
+
+
+def _former_roots(text: str) -> set[str]:
+    """The former native roots that one document selects at its operation root."""
+    operation = parse(text)
+    roots = _expanded(operation.selections, operation.fragments, frozenset())
+    return {selection.name for selection in roots} & FORMER_ROOTS[operation.kind]
+
+
+def test_no_document_selects_a_former_native_root() -> None:
+    """Schema validity is not enough: the recorded schema still serves the former roots."""
+    documents = _literal_documents() + _computed_documents() + _documents_of([SMOKE_PROFILE])
+    selected = {
+        document.origin: roots for document in documents if (roots := _former_roots(document.text))
+    }
+    assert selected == {}
+
+
+@pytest.mark.parametrize(
+    ("text", "root"),
+    [
+        ("query { devices { address } }", "devices"),
+        ("query { ...R } fragment R on query { devices { address } }", "devices"),
+        ("query { daemon_status { status } zones { id } }", "zones"),
+        ("mutation { set_boiler_config(field: \"f\", value: \"1\") { success } }", "set_boiler_config"),
+        ("subscription { zone_update { id } }", "zone_update"),
+    ],
+)
+def test_a_former_root_is_rejected_while_the_schema_still_serves_it(text: str, root: str) -> None:
+    """Varied: the operation kind and the place of the root. Each document is valid."""
+    assert validate(parse(text), _schema()) == []
+    assert _former_roots(text) == {root}
+
+
+def test_a_view_field_with_the_name_of_a_former_root_is_accepted() -> None:
+    text = "query { ebusreg_view_ebusreg_query(instance: \"primary\") { devices { address } } }"
+    assert validate(parse(text), _schema()) == []
+    assert _former_roots(text) == set()
+
+
+def test_the_former_roots_are_the_fields_that_the_driver_namespace_serves() -> None:
+    """A driver view root, method or stream that is also a gateway root must be listed."""
+    types = _schema()["types"]
+    served = set(types["ebusreg_query"]["fields"]) | set(KEYS)
+    for kind, roots in FORMER_ROOTS.items():
+        assert set(types[_schema()[kind]]["fields"]) & served <= roots, kind
+        assert roots <= served, kind
 
 
 def test_m2m_documents_equal_the_recorded_fixed_documents() -> None:

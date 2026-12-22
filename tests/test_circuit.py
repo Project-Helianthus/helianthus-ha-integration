@@ -10,6 +10,7 @@ from enum import IntFlag
 
 import pytest
 
+from ebusreg_fixtures import EbusListingClient, call_reply, member_call, view_response
 from runtime_fixtures import attach_runtime
 
 
@@ -229,13 +230,15 @@ class _FakeCoordinator:
         self.refresh_requests += 1
 
 
-class _FakeClient:
+class _FakeClient(EbusListingClient):
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
     async def mutation(self, query: str, variables: dict):  # noqa: ANN201
-        self.calls.append({"query": query, "variables": variables})
-        return {"set_circuit_config": {"success": True, "error": None}}
+        method, arguments = member_call(query, variables)
+        assert method == "set_circuit_config"
+        self.calls.append({"query": query, "variables": arguments})
+        return call_reply({"success": True, "error": None})
 
 
 class _FakeEntry:
@@ -547,7 +550,7 @@ class _CircuitSchemaClient:
             raise GraphQLResponseError(
                 [{"message": 'Cannot query field "frost_prot_c" on type "CircuitConfig".'}]
             )
-        return {"circuits": self._circuits}
+        return view_response(query, {"circuits": self._circuits})
 
 
 def test_circuit_query_does_not_select_the_withdrawn_frost_field() -> None:

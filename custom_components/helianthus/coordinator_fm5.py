@@ -9,6 +9,7 @@ from typing import Any
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .coordinator_availability import recorded_document_absent
+from .coordinator_ebusreg import ebus_data_absent, lift_ebus_view
 from .coordinator_merge import parse_optional_int as _parse_optional_int
 from .gateway_capabilities import GatewayCapabilities
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
@@ -16,22 +17,24 @@ from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
 
 QUERY_FM5 = """
 query FM5Semantic {
-  fm5_semantic_mode
-  solar {
-    collector_temperature_c
-    return_temperature_c
-    pump_active
-    current_yield
-    pump_hours
-    solar_enabled
-    function_mode
-  }
-  cylinders {
-    index
-    temperature_c
-    max_setpoint_c
-    charge_hysteresis_c
-    charge_offset_c
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    fm5_semantic_mode
+    solar {
+      collector_temperature_c
+      return_temperature_c
+      pump_active
+      current_yield
+      pump_hours
+      solar_enabled
+      function_mode
+    }
+    cylinders {
+      index
+      temperature_c
+      max_setpoint_c
+      charge_hysteresis_c
+      charge_offset_c
+    }
   }
 }
 """
@@ -66,9 +69,9 @@ class HelianthusFM5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         if recorded_document_absent(self, "functional module", QUERY_FM5):
             return empty
         try:
-            payload = await self._client.execute(QUERY_FM5)
+            payload = lift_ebus_view(await self._client.execute(QUERY_FM5))
         except GraphQLResponseError as exc:
-            raise UpdateFailed(str(exc)) from exc
+            return await self._data_without_instance(empty, exc)
         except GraphQLClientError as exc:
             raise UpdateFailed(str(exc)) from exc
 
@@ -108,3 +111,11 @@ class HelianthusFM5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             "solar": solar,
             "cylinders": normalized_cylinders,
         }
+
+    async def _data_without_instance(
+        self, empty: dict[str, Any], rejection: GraphQLResponseError
+    ) -> dict[str, Any]:
+        """Return ``empty`` when there is no eBUS instance and no earlier data."""
+        if await ebus_data_absent(self, empty):
+            return empty
+        raise UpdateFailed(str(rejection)) from rejection

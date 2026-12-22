@@ -19,6 +19,7 @@ from custom_components.helianthus.gateway_capabilities import (
     query_field_paths,
 )
 from custom_components.helianthus.graphql import GraphQLClientError, GraphQLResponseError
+from ebusreg_fixtures import view_paths
 from test_coordinator_status import (
     COMPONENT,
     _ScriptedClient,
@@ -29,7 +30,7 @@ from test_coordinator_status import (
     without_path,
 )
 
-RADIO_PATHS = (
+RADIO_PATHS = view_paths(
     "radio_devices",
     "radio_devices.group",
     "radio_devices.instance",

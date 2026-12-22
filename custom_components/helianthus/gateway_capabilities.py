@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .coordinator_ebusreg import EBUS_VIEW, ebus_instance_absent
 from .graphql import SCHEMA_INTROSPECTION_QUERY
 
 _LOGGER = logging.getLogger(__name__)
@@ -102,17 +103,31 @@ def query_field_paths(document: str) -> list[str]:
 
 
 async def async_discover_gateway_capabilities(client: object) -> GatewayCapabilities:
-    """Read the query schema once and refuse a domain the schema does not offer."""
+    """Read the query schema once and refuse a domain the schema does not offer.
+
+    The schema offers the eBUS query view only while the gateway hosts a started eBUS
+    instance. Without that instance the other domains are enough for setup.
+    """
     payload = await client.execute(SCHEMA_INTROSPECTION_QUERY)  # type: ignore[attr-defined]
     capabilities = capabilities_from_introspection(payload)
     gaps = unsupported_domain_paths(capabilities)
-    if not gaps:
+    if not gaps or await _lacks_only_an_absent_ebus_instance(client, capabilities, gaps):
         return capabilities
     _warn_unavailable(gaps)
     from homeassistant.exceptions import ConfigEntryNotReady
 
     offered = ", ".join(path for _, path in gaps)
     raise ConfigEntryNotReady(f"Helianthus gateway does not offer {offered}")
+
+
+async def _lacks_only_an_absent_ebus_instance(
+    client: object, capabilities: GatewayCapabilities, gaps: tuple[tuple[str, str], ...]
+) -> bool:
+    if EBUS_VIEW in capabilities.paths:
+        return False
+    if any(path.partition(".")[0] != EBUS_VIEW for _, path in gaps):
+        return False
+    return await ebus_instance_absent(client)
 
 
 def _schema(payload: object) -> dict:

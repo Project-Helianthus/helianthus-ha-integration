@@ -11,6 +11,7 @@ import pytest
 
 from types import SimpleNamespace
 
+from ebusreg_fixtures import subscription_paths
 from test_circuit import number_platform as number
 from custom_components.helianthus.semantic_snapshot import SEMANTIC_SNAPSHOT_QUERY, fact_key
 
@@ -76,12 +77,13 @@ def test_documents_match_bounded_gateway_contract():
         for name, document in vars(module).items():
             if isinstance(document, str) and "{" in document and name.isupper():
                 _document(document)
-    zone_subscription = subscriptions.SUBSCRIPTIONS["zones"]
-    assert "zone_room_temperature" in zone_subscription
-    assert "zone_room_humidity" in zone_subscription
-    assert "current_temp_c" not in zone_subscription
-    assert "dhw_temperature" in subscriptions.SUBSCRIPTIONS["dhw"]
-    assert "current_temp_c" not in subscriptions.SUBSCRIPTIONS["dhw"]
+    for name in ("zones", "dhw", "energy", "boiler", "radio_devices"):
+        _document(" ".join(subscription_paths(name)))
+    zone_state = "zone_update.state"
+    assert {f"{zone_state}.zone_room_temperature", f"{zone_state}.zone_room_humidity"} <= subscription_paths("zones")
+    assert f"{zone_state}.current_temp_c" not in subscription_paths("zones")
+    assert "dhw_update.state.dhw_temperature" in subscription_paths("dhw")
+    assert "dhw_update.state.current_temp_c" not in subscription_paths("dhw")
     _document(SEMANTIC_SNAPSHOT_QUERY)
     assert "semantic_snapshot(asset_ids: $asset_ids)" in SEMANTIC_SNAPSHOT_QUERY
     assert "asset_id" in SEMANTIC_SNAPSHOT_QUERY
@@ -181,7 +183,7 @@ def test_exact_circuit_setter_document_variables_bounds_and_identity(key, read_k
     assert (entity._field.config_key, entity._field.minimum, entity._field.maximum, entity._field.step) == (read_key, minimum, maximum, step)
     asyncio.run(entity.async_set_native_value(minimum))
     assert client.calls == [{
-        "query": "\nmutation SetCircuitConfig($index: Int!, $field: String!, $value: String!) {\n  set_circuit_config(index: $index, field: $field, value: $value) {\n    success\n    error\n  }\n}\n",
+        "query": "\nmutation SetCircuitConfig($key: member_key_input!, $input: String) {\n  ebusreg_call(key: $key, input: $input) {\n    native\n    error\n  }\n}\n",
         "variables": {"index": circuit_index, "field": key, "value": str(minimum)},
     }]
 

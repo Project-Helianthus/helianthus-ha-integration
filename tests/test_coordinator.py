@@ -8,6 +8,8 @@ import types
 
 import pytest
 
+from ebusreg_fixtures import EbusListingClient, view_response
+
 update_coordinator_module = types.ModuleType("homeassistant.helpers.update_coordinator")
 
 
@@ -81,7 +83,7 @@ HelianthusStatusCoordinator = coordinator_status.HelianthusStatusCoordinator
 QUERY_SCHEDULES = coordinator_schedules.QUERY_SCHEDULES
 
 
-class _ScriptedClient:
+class _ScriptedClient(EbusListingClient):
     def __init__(self, actions: list[dict | Exception]) -> None:
         self._actions = list(actions)
         self.calls: list[str] = []
@@ -93,7 +95,7 @@ class _ScriptedClient:
         action = self._actions.pop(0)
         if isinstance(action, Exception):
             raise action
-        return action
+        return view_response(query, action)
 
 
 def _build_coordinator(client: _ScriptedClient) -> HelianthusCoordinator:

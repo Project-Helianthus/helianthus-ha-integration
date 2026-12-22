@@ -10,42 +10,45 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .coordinator import is_missing_field_error as _is_missing_field_error
 from .coordinator_availability import recorded_query_offered
+from .coordinator_ebusreg import ebus_data_absent, lift_ebus_view
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
 
 
 QUERY_BOILER = """
 query BoilerStatus {
-  boiler_status {
-    state {
-      flow_temperature
-      return_temperature_c
-      central_heating_pump_active
-      flame_active
-      modulation_setpoint
-      gas_valve_active
-      fan_speed
-      flame_ionization_current
-      external_pump_active
-      circulation_pump_active
-      storage_loading_pump_level
-      diverter_valve_position
-    }
-    config {
-      maximum_heating_flow_temperature_setpoint
-      maximum_dhw_flow_temperature_setpoint
-      heating_partial_load_power
-      dhw_partial_load_power
-    }
-    diagnostics {
-      heating_status_raw
-      central_heating_operating_time
-      dhw_operating_time
-      central_heating_start_count
-      dhw_start_count
-      pump_operating_time
-      fan_operating_time
-      fire_control_deactivation_count
-      temperature_limiter_deactivation_count
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    boiler_status {
+      state {
+        flow_temperature
+        return_temperature_c
+        central_heating_pump_active
+        flame_active
+        modulation_setpoint
+        gas_valve_active
+        fan_speed
+        flame_ionization_current
+        external_pump_active
+        circulation_pump_active
+        storage_loading_pump_level
+        diverter_valve_position
+      }
+      config {
+        maximum_heating_flow_temperature_setpoint
+        maximum_dhw_flow_temperature_setpoint
+        heating_partial_load_power
+        dhw_partial_load_power
+      }
+      diagnostics {
+        heating_status_raw
+        central_heating_operating_time
+        dhw_operating_time
+        central_heating_start_count
+        dhw_start_count
+        pump_operating_time
+        fan_operating_time
+        fire_control_deactivation_count
+        temperature_limiter_deactivation_count
+      }
     }
   }
 }
@@ -54,10 +57,12 @@ query BoilerStatus {
 
 QUERY_BOILER_INSTALLER = """
 query BoilerInstaller {
-  boiler_status {
-    config {
-      installer_phone_number
-      service_time_remaining
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    boiler_status {
+      config {
+        installer_phone_number
+        service_time_remaining
+      }
     }
   }
 }
@@ -65,9 +70,11 @@ query BoilerInstaller {
 
 QUERY_BOILER_SENSITIVE = """
 query BoilerSensitive {
-  boiler_status {
-    config {
-      central_heating_pump_mode
+  ebusreg_view_ebusreg_query(instance: "primary") {
+    boiler_status {
+      config {
+        central_heating_pump_mode
+      }
     }
   }
 }
@@ -141,10 +148,12 @@ class HelianthusBoilerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
-            payload = await self._client.execute(QUERY_BOILER)
+            payload = lift_ebus_view(await self._client.execute(QUERY_BOILER))
         except GraphQLResponseError as exc:
             if _is_missing_field_error(exc.errors, _BOILER_ABSENT_FIELDS):
                 self.boiler_supported = False
+                return {"boiler_status": None}
+            if await ebus_data_absent(self, {"boiler_status": None}):
                 return {"boiler_status": None}
             raise UpdateFailed(str(exc)) from exc
         except GraphQLClientError as exc:
@@ -169,7 +178,7 @@ class HelianthusBoilerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self._offered(document):
             return
         try:
-            payload = await self._client.execute(document)
+            payload = lift_ebus_view(await self._client.execute(document))
         except GraphQLClientError:
             return
         boiler = payload.get("boiler_status") if isinstance(payload, dict) else None

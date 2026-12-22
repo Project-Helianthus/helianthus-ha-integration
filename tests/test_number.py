@@ -8,6 +8,7 @@ import types
 
 import pytest
 
+from ebusreg_fixtures import EbusListingClient, call_reply, member_call
 from runtime_fixtures import attach_runtime
 from test_entity_translations import catalog_entity_name
 
@@ -97,13 +98,15 @@ class _FakeCoordinator:
         self.refresh_requests += 1
 
 
-class _FakeClient:
+class _FakeClient(EbusListingClient):
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
     async def mutation(self, query: str, variables: dict):  # noqa: ANN201
-        self.calls.append({"query": query, "variables": variables})
-        return {"set_boiler_config": {"success": True, "error": None}}
+        method, arguments = member_call(query, variables)
+        assert method == "set_boiler_config"
+        self.calls.append({"query": query, "variables": arguments})
+        return call_reply({"success": True, "error": None})
 
 
 class _FakeEntry:

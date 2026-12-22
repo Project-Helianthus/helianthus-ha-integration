@@ -462,3 +462,7 @@
   cycles and cleanup after three; retain existing entity unique IDs.
 
 - Define the integration release identity and development placeholder policy.
+
+- Home Assistant reads and controls native eBUS devices through the gateway's
+  eBUS registry namespace. Existing entities and statistics keep their
+  identities.

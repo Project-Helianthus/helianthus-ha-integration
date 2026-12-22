@@ -12,13 +12,14 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .admission import assert_admission_trusted, status_admission_trusted
 from .const import DOMAIN
+from .coordinator_ebusreg import call_ebus_method
 from .device_ids import circuit_display_name, circuit_identifier, solar_identifier
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
 
 _SET_CIRCUIT_CONFIG_MUTATION = """
-mutation SetCircuitConfig($index: Int!, $field: String!, $value: String!) {
-  set_circuit_config(index: $index, field: $field, value: $value) {
-    success
+mutation SetCircuitConfig($key: member_key_input!, $input: String) {
+  ebusreg_call(key: $key, input: $input) {
+    native
     error
   }
 }
@@ -147,11 +148,12 @@ class HelianthusCircuitCoolingEnabledSwitch(CoordinatorEntity, SwitchEntity):
             "value": "true" if enabled else "false",
         }
         try:
-            payload = await self._client.mutation(_SET_CIRCUIT_CONFIG_MUTATION, variables)
+            result = await call_ebus_method(
+                self._client, _SET_CIRCUIT_CONFIG_MUTATION, "set_circuit_config", variables
+            )
         except (GraphQLClientError, GraphQLResponseError) as exc:
             raise HomeAssistantError(f"Helianthus write failed: {exc}") from exc
 
-        result = payload.get("set_circuit_config") if isinstance(payload, dict) else None
         if isinstance(result, dict) and result.get("success"):
             await self.coordinator.async_request_refresh()
             return

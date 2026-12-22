@@ -12,19 +12,16 @@ from .const import (
     DEFAULT_DHW_SCHEDULE_HELPER,
     DEFAULT_ZONE_SCHEDULE_HELPERS,
 )
+from .coordinator_ebusreg import call_ebus_method
 from .semantic_freshness import semantic_target_available, semantic_target_is_stale
 
 _LOGGER = logging.getLogger(__package__)
 
 _INVOKE_SET_EXT_REGISTER = """
-mutation SetExtRegister($address:Int!, $params:json!){
-  invoke(address:$address, plane:"system", method:"set_ext_register", params:$params){
-    ok
-    error {
-      message
-      code
-      category
-    }
+mutation SetExtRegister($key: member_key_input!, $input: String) {
+  ebusreg_call(key: $key, input: $input) {
+    native
+    error
   }
 }
 """
@@ -109,6 +106,8 @@ async def _async_apply_zone_schedule(
         return False
     variables = {
         "address": int(regulator_bus_address),
+        "plane": "system",
+        "method": "set_ext_register",
         "params": {
             "opcode": 0x02,
             "group": 0x03,
@@ -118,8 +117,7 @@ async def _async_apply_zone_schedule(
         },
     }
     try:
-        payload = await client.mutation(_INVOKE_SET_EXT_REGISTER, variables)
-        invoke = payload.get("invoke") if isinstance(payload, dict) else None
+        invoke = await call_ebus_method(client, _INVOKE_SET_EXT_REGISTER, "invoke", variables)
         if not isinstance(invoke, dict) or not invoke.get("ok"):
             _LOGGER.warning("Zone schedule helper write failed for %s: %s", zone_id, invoke)
             return False
@@ -149,6 +147,8 @@ async def _async_apply_dhw_schedule(
         return False
     variables = {
         "address": int(regulator_bus_address),
+        "plane": "system",
+        "method": "set_ext_register",
         "params": {
             "opcode": 0x02,
             "group": 0x01,
@@ -158,8 +158,7 @@ async def _async_apply_dhw_schedule(
         },
     }
     try:
-        payload = await client.mutation(_INVOKE_SET_EXT_REGISTER, variables)
-        invoke = payload.get("invoke") if isinstance(payload, dict) else None
+        invoke = await call_ebus_method(client, _INVOKE_SET_EXT_REGISTER, "invoke", variables)
         if not isinstance(invoke, dict) or not invoke.get("ok"):
             _LOGGER.warning("DHW schedule helper write failed: %s", invoke)
             return False

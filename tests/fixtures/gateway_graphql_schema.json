@@ -1,5 +1,5 @@
 {
- "source": "Type map of the gateway /graphql schema, recorded from the gateway's main branch on 2026-12-22 after the semantic graph reads were added.",
+ "source": "Type map of the gateway /graphql schema with one hosted eBUS driver instance, recorded on 2026-12-23 from the merged gateway change https://github.com/Project-Helianthus/helianthus-gateway/pull/1980.",
  "query": "query",
  "mutation": "mutation",
  "subscription": "subscription",
@@ -983,6 +983,1564 @@
     }
    }
   },
+  "ebusreg_adapter_hardware_info": {
+   "kind": "object",
+   "fields": {
+    "bootloader_checksum": {
+     "type": "String!"
+    },
+    "bootloader_version": {
+     "type": "String!"
+    },
+    "bus_voltage_max_dv": {
+     "type": "Int"
+    },
+    "bus_voltage_min_dv": {
+     "type": "Int"
+    },
+    "features": {
+     "type": "Int!"
+    },
+    "firmware_checksum": {
+     "type": "String!"
+    },
+    "firmware_version": {
+     "type": "String!"
+    },
+    "hardware_config": {
+     "type": "String!"
+    },
+    "hardware_id": {
+     "type": "String!"
+    },
+    "info_supported": {
+     "type": "Boolean!"
+    },
+    "is_ethernet": {
+     "type": "Boolean!"
+    },
+    "is_wifi": {
+     "type": "Boolean!"
+    },
+    "jumper_flags": {
+     "type": "[String!]"
+    },
+    "jumpers": {
+     "type": "Int!"
+    },
+    "last_identity_query": {
+     "type": "String"
+    },
+    "last_telemetry_query": {
+     "type": "String"
+    },
+    "reset_cause": {
+     "type": "String"
+    },
+    "reset_cause_code": {
+     "type": "Int"
+    },
+    "restart_count": {
+     "type": "Int"
+    },
+    "supply_voltage_mv": {
+     "type": "Int"
+    },
+    "temperature_c": {
+     "type": "Float"
+    },
+    "version_response_len": {
+     "type": "Int!"
+    },
+    "wifi_rssi_dbm": {
+     "type": "Int"
+    }
+   }
+  },
+  "ebusreg_boiler_config": {
+   "kind": "object",
+   "fields": {
+    "central_heating_pump_mode": {
+     "type": "Int"
+    },
+    "dhw_operating_mode": {
+     "type": "String"
+    },
+    "dhw_partial_load_power": {
+     "type": "Float"
+    },
+    "heating_partial_load_power": {
+     "type": "Float"
+    },
+    "installer_phone_number": {
+     "type": "String"
+    },
+    "maximum_dhw_flow_temperature_setpoint": {
+     "type": "Float"
+    },
+    "maximum_heating_flow_temperature_setpoint": {
+     "type": "Float"
+    },
+    "service_time_remaining": {
+     "type": "Int"
+    }
+   }
+  },
+  "ebusreg_boiler_diagnostics": {
+   "kind": "object",
+   "fields": {
+    "central_heating_operating_time": {
+     "type": "Float"
+    },
+    "central_heating_start_count": {
+     "type": "Int"
+    },
+    "dhw_operating_time": {
+     "type": "Float"
+    },
+    "dhw_start_count": {
+     "type": "Int"
+    },
+    "dhw_status_raw": {
+     "type": "Int"
+    },
+    "fan_operating_time": {
+     "type": "Float"
+    },
+    "fire_control_deactivation_count": {
+     "type": "Int"
+    },
+    "heating_status_raw": {
+     "type": "Int"
+    },
+    "pump_operating_time": {
+     "type": "Float"
+    },
+    "temperature_limiter_deactivation_count": {
+     "type": "Int"
+    }
+   }
+  },
+  "ebusreg_boiler_state": {
+   "kind": "object",
+   "fields": {
+    "boiler_state_code": {
+     "type": "Int"
+    },
+    "central_heating_pump_active": {
+     "type": "Boolean"
+    },
+    "circulation_pump_active": {
+     "type": "Boolean"
+    },
+    "dhw_demand_active": {
+     "type": "Boolean"
+    },
+    "dhw_target_temperature_c": {
+     "type": "Float"
+    },
+    "dhw_temperature_c": {
+     "type": "Float"
+    },
+    "dhw_temperature_setpoint": {
+     "type": "Float"
+    },
+    "dhw_water_flow_rate": {
+     "type": "Float"
+    },
+    "diverter_valve_position": {
+     "type": "Float"
+    },
+    "external_pump_active": {
+     "type": "Boolean"
+    },
+    "fan_speed": {
+     "type": "Int"
+    },
+    "fan_speed_setpoint": {
+     "type": "Int"
+    },
+    "flame_active": {
+     "type": "Boolean"
+    },
+    "flame_ionization_current": {
+     "type": "Float"
+    },
+    "flow_temperature": {
+     "type": "Float"
+    },
+    "flow_temperature_setpoint": {
+     "type": "Float"
+    },
+    "gas_valve_active": {
+     "type": "Boolean"
+    },
+    "heating_switch_active": {
+     "type": "Boolean"
+    },
+    "modulation_setpoint": {
+     "type": "Float"
+    },
+    "primary_circuit_flow_rate": {
+     "type": "Float"
+    },
+    "return_temperature_c": {
+     "type": "Float"
+    },
+    "storage_loading_pump_level": {
+     "type": "Float"
+    },
+    "water_pressure": {
+     "type": "Float"
+    }
+   }
+  },
+  "ebusreg_boiler_status": {
+   "kind": "object",
+   "fields": {
+    "config": {
+     "type": "ebusreg_boiler_config!"
+    },
+    "diagnostics": {
+     "type": "ebusreg_boiler_diagnostics!"
+    },
+    "resource_id": {
+     "type": "String"
+    },
+    "state": {
+     "type": "ebusreg_boiler_state!"
+    }
+   }
+  },
+  "ebusreg_bus_admission": {
+   "kind": "object",
+   "fields": {
+    "source_selection": {
+     "type": "ebusreg_bus_admission_source_selection"
+    }
+   }
+  },
+  "ebusreg_bus_admission_active_probe": {
+   "kind": "object",
+   "fields": {
+    "opcode": {
+     "type": "String"
+    },
+    "status": {
+     "type": "String"
+    },
+    "target": {
+     "type": "Int"
+    }
+   }
+  },
+  "ebusreg_bus_admission_rejected_candidate": {
+   "kind": "object",
+   "fields": {
+    "evidence_provenance": {
+     "type": "String"
+    },
+    "occupancy_state": {
+     "type": "String"
+    },
+    "reason": {
+     "type": "String"
+    },
+    "source": {
+     "type": "Int!"
+    }
+   }
+  },
+  "ebusreg_bus_admission_source_selection": {
+   "kind": "object",
+   "fields": {
+    "active_probe": {
+     "type": "ebusreg_bus_admission_active_probe"
+    },
+    "automatic_retry_scheduled": {
+     "type": "Boolean!"
+    },
+    "companion_target": {
+     "type": "Int"
+    },
+    "failed_source": {
+     "type": "Int"
+    },
+    "last_successful_source": {
+     "type": "Int"
+    },
+    "mode": {
+     "type": "String"
+    },
+    "next_action": {
+     "type": "String"
+    },
+    "outcome": {
+     "type": "String"
+    },
+    "reason": {
+     "type": "String"
+    },
+    "rejected_candidates": {
+     "type": "[ebusreg_bus_admission_rejected_candidate!]"
+    },
+    "retryable": {
+     "type": "Boolean!"
+    },
+    "selected_source": {
+     "type": "Int"
+    },
+    "state": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_bus_bounded_list_summary": {
+   "kind": "object",
+   "fields": {
+    "capacity": {
+     "type": "Int!"
+    },
+    "count": {
+     "type": "Int!"
+    }
+   }
+  },
+  "ebusreg_bus_identification_evidence": {
+   "kind": "object",
+   "fields": {
+    "count": {
+     "type": "Int!"
+    },
+    "decoded": {
+     "type": "Boolean!"
+    },
+    "evidence_class": {
+     "type": "String!"
+    },
+    "items": {
+     "type": "[ebusreg_bus_identification_evidence_item!]!"
+    },
+    "notice": {
+     "type": "String!"
+    },
+    "qualification": {
+     "type": "String!"
+    },
+    "session_id": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_bus_identification_evidence_item": {
+   "kind": "object",
+   "fields": {
+    "address": {
+     "type": "Int!"
+    },
+    "captured_at": {
+     "type": "String!"
+    },
+    "request_hex": {
+     "type": "String!"
+    },
+    "response_hex": {
+     "type": "String!"
+    },
+    "sequence": {
+     "type": "Int!"
+    },
+    "session_id": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_bus_message": {
+   "kind": "object",
+   "fields": {
+    "family": {
+     "type": "String!"
+    },
+    "frame_type": {
+     "type": "String!"
+    },
+    "observed_at": {
+     "type": "String"
+    },
+    "outcome": {
+     "type": "String!"
+    },
+    "request_len": {
+     "type": "Int!"
+    },
+    "response_len": {
+     "type": "Int!"
+    },
+    "scope": {
+     "type": "String!"
+    },
+    "source_address": {
+     "type": "Int!"
+    },
+    "target_address": {
+     "type": "Int!"
+    }
+   }
+  },
+  "ebusreg_bus_messages_list": {
+   "kind": "object",
+   "fields": {
+    "capacity": {
+     "type": "Int!"
+    },
+    "count": {
+     "type": "Int!"
+    },
+    "items": {
+     "type": "[ebusreg_bus_message!]!"
+    },
+    "status": {
+     "type": "ebusreg_bus_observability_status"
+    }
+   }
+  },
+  "ebusreg_bus_observability_capability": {
+   "kind": "object",
+   "fields": {
+    "active_supported": {
+     "type": "Boolean!"
+    },
+    "broadcast_supported": {
+     "type": "Boolean!"
+    },
+    "endpoint_state": {
+     "type": "String!"
+    },
+    "passive_available": {
+     "type": "Boolean!"
+    },
+    "passive_reason": {
+     "type": "String"
+    },
+    "passive_state": {
+     "type": "String!"
+    },
+    "passive_supported": {
+     "type": "Boolean!"
+    },
+    "tap_connected": {
+     "type": "Boolean!"
+    }
+   }
+  },
+  "ebusreg_bus_observability_counters": {
+   "kind": "object",
+   "fields": {
+    "periodicity_budget_overflow_total": {
+     "type": "String!"
+    },
+    "series_budget_overflow_total": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_bus_observability_degraded": {
+   "kind": "object",
+   "fields": {
+    "active": {
+     "type": "Boolean!"
+    },
+    "reasons": {
+     "type": "[String!]!"
+    }
+   }
+  },
+  "ebusreg_bus_observability_startup": {
+   "kind": "object",
+   "fields": {
+    "cache_epoch": {
+     "type": "String!"
+    },
+    "last_updated_at": {
+     "type": "String"
+    },
+    "live_epoch": {
+     "type": "String!"
+    },
+    "phase": {
+     "type": "String!"
+    },
+    "reason": {
+     "type": "String"
+    }
+   }
+  },
+  "ebusreg_bus_observability_status": {
+   "kind": "object",
+   "fields": {
+    "bus_admission": {
+     "type": "ebusreg_bus_admission"
+    },
+    "capability": {
+     "type": "ebusreg_bus_observability_capability!"
+    },
+    "degraded": {
+     "type": "ebusreg_bus_observability_degraded!"
+    },
+    "feature_flags": {
+     "type": "ebusreg_observe_first_feature_flag_state!"
+    },
+    "last_updated_at": {
+     "type": "String"
+    },
+    "publisher_cadence_sec": {
+     "type": "Float!"
+    },
+    "publisher_cadence_source": {
+     "type": "String!"
+    },
+    "startup": {
+     "type": "ebusreg_bus_observability_startup"
+    },
+    "timing_quality": {
+     "type": "ebusreg_bus_observability_timing_quality!"
+    },
+    "transport_class": {
+     "type": "String!"
+    },
+    "warmup": {
+     "type": "ebusreg_bus_observability_warmup!"
+    }
+   }
+  },
+  "ebusreg_bus_observability_timing_quality": {
+   "kind": "object",
+   "fields": {
+    "active": {
+     "type": "String!"
+    },
+    "busy": {
+     "type": "String!"
+    },
+    "passive": {
+     "type": "String!"
+    },
+    "periodicity": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_bus_observability_warmup": {
+   "kind": "object",
+   "fields": {
+    "blocker": {
+     "type": "String"
+    },
+    "completed_transactions": {
+     "type": "Int!"
+    },
+    "completion_mode": {
+     "type": "String"
+    },
+    "elapsed_seconds": {
+     "type": "Float"
+    },
+    "required_transactions": {
+     "type": "Int!"
+    },
+    "state": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_bus_periodicity_entry": {
+   "kind": "object",
+   "fields": {
+    "family": {
+     "type": "String!"
+    },
+    "last_interval": {
+     "type": "String"
+    },
+    "last_seen": {
+     "type": "String"
+    },
+    "max_interval": {
+     "type": "String"
+    },
+    "mean_interval": {
+     "type": "String"
+    },
+    "min_interval": {
+     "type": "String"
+    },
+    "primary": {
+     "type": "Int!"
+    },
+    "sample_count": {
+     "type": "Int!"
+    },
+    "secondary": {
+     "type": "Int!"
+    },
+    "source_bucket": {
+     "type": "String!"
+    },
+    "state": {
+     "type": "String!"
+    },
+    "target_bucket": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_bus_periodicity_list": {
+   "kind": "object",
+   "fields": {
+    "capacity": {
+     "type": "Int!"
+    },
+    "count": {
+     "type": "Int!"
+    },
+    "items": {
+     "type": "[ebusreg_bus_periodicity_entry!]!"
+    },
+    "status": {
+     "type": "ebusreg_bus_observability_status"
+    }
+   }
+  },
+  "ebusreg_bus_summary": {
+   "kind": "object",
+   "fields": {
+    "counters": {
+     "type": "ebusreg_bus_observability_counters!"
+    },
+    "last_updated_at": {
+     "type": "String"
+    },
+    "messages": {
+     "type": "ebusreg_bus_bounded_list_summary!"
+    },
+    "periodicity": {
+     "type": "ebusreg_bus_bounded_list_summary!"
+    },
+    "reconstructor_invalid_src_class_skipped_total": {
+     "type": "String!"
+    },
+    "reconstructor_prefix_resync_skipped_total": {
+     "type": "String!"
+    },
+    "status": {
+     "type": "ebusreg_bus_observability_status"
+    }
+   }
+  },
+  "ebusreg_circuit_config": {
+   "kind": "object",
+   "fields": {
+    "circuit_cooling_enabled": {
+     "type": "Boolean"
+    },
+    "circuit_flow_temperature_setpoint_minimum": {
+     "type": "Float"
+    },
+    "circuit_heating_curve_factor": {
+     "type": "Float"
+    },
+    "circuit_room_temperature_influence_mode": {
+     "type": "String!"
+    },
+    "circuit_special_function_mode": {
+     "type": "Int"
+    },
+    "heating_circuit_flow_temperature_setpoint_maximum": {
+     "type": "Float"
+    },
+    "heating_circuit_outdoor_temperature_limit_maximum": {
+     "type": "Float"
+    }
+   }
+  },
+  "ebusreg_circuit_managing_device": {
+   "kind": "object",
+   "fields": {
+    "address": {
+     "type": "Int"
+    },
+    "device_id": {
+     "type": "String"
+    },
+    "role": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_circuit_state": {
+   "kind": "object",
+   "fields": {
+    "calc_flow_temp_c": {
+     "type": "Float"
+    },
+    "circuit_dew_point_temperature": {
+     "type": "Float"
+    },
+    "circuit_flow_temperature": {
+     "type": "Float"
+    },
+    "circuit_flow_temperature_setpoint": {
+     "type": "Float"
+    },
+    "circuit_mixer_position": {
+     "type": "Float"
+    },
+    "circuit_pump_operating_time_total": {
+     "type": "Float"
+    },
+    "circuit_pump_start_count_total": {
+     "type": "Int"
+    },
+    "circuit_pump_unknown_8": {
+     "type": "Boolean"
+    },
+    "circuit_room_humidity": {
+     "type": "Float"
+    },
+    "circuit_state": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_circuit_status": {
+   "kind": "object",
+   "fields": {
+    "circuit_type": {
+     "type": "String!"
+    },
+    "config": {
+     "type": "ebusreg_circuit_config!"
+    },
+    "has_mixer": {
+     "type": "Boolean!"
+    },
+    "index": {
+     "type": "Int!"
+    },
+    "managing_device": {
+     "type": "ebusreg_circuit_managing_device!"
+    },
+    "resource_id": {
+     "type": "String"
+    },
+    "state": {
+     "type": "ebusreg_circuit_state!"
+    }
+   }
+  },
+  "ebusreg_cylinder_status": {
+   "kind": "object",
+   "fields": {
+    "charge_hysteresis_c": {
+     "type": "Float"
+    },
+    "charge_offset_c": {
+     "type": "Float"
+    },
+    "index": {
+     "type": "Int!"
+    },
+    "max_setpoint_c": {
+     "type": "Float"
+    },
+    "resource_id": {
+     "type": "String"
+    },
+    "temperature_c": {
+     "type": "Float"
+    }
+   }
+  },
+  "ebusreg_device": {
+   "kind": "object",
+   "fields": {
+    "address": {
+     "type": "Int!"
+    },
+    "addresses": {
+     "type": "[Int!]!"
+    },
+    "device_id": {
+     "type": "String!"
+    },
+    "discovery_source": {
+     "type": "String"
+    },
+    "display_name": {
+     "type": "String"
+    },
+    "energy_totals": {
+     "type": "ebusreg_energy_totals"
+    },
+    "hardware_version": {
+     "type": "String!"
+    },
+    "mac_address": {
+     "type": "String"
+    },
+    "manufacturer": {
+     "type": "String!"
+    },
+    "part_number": {
+     "type": "String"
+    },
+    "planes": {
+     "type": "[ebusreg_plane!]!"
+    },
+    "product_family": {
+     "type": "String"
+    },
+    "product_model": {
+     "type": "String"
+    },
+    "projections": {
+     "type": "[ebusreg_projection!]!"
+    },
+    "role": {
+     "type": "String"
+    },
+    "serial_number": {
+     "type": "String"
+    },
+    "software_version": {
+     "type": "String!"
+    },
+    "verification_state": {
+     "type": "String"
+    }
+   }
+  },
+  "ebusreg_dhw_config": {
+   "kind": "object",
+   "fields": {
+    "dhw_holiday_end_date": {
+     "type": "String!"
+    },
+    "dhw_holiday_start_date": {
+     "type": "String!"
+    },
+    "dhw_operating_mode": {
+     "type": "String!"
+    },
+    "dhw_temperature_setpoint": {
+     "type": "Float"
+    },
+    "operation_mode_changeable": {
+     "type": "Boolean"
+    },
+    "preset": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_dhw_state": {
+   "kind": "object",
+   "fields": {
+    "dhw_special_function_mode": {
+     "type": "String!"
+    },
+    "dhw_temperature": {
+     "type": "Float"
+    },
+    "heating_demand_pct": {
+     "type": "Float"
+    },
+    "overrun_active": {
+     "type": "Boolean"
+    }
+   }
+  },
+  "ebusreg_dhw_status": {
+   "kind": "object",
+   "fields": {
+    "config": {
+     "type": "ebusreg_dhw_config!"
+    },
+    "resource_id": {
+     "type": "String"
+    },
+    "state": {
+     "type": "ebusreg_dhw_state!"
+    }
+   }
+  },
+  "ebusreg_energy_channel": {
+   "kind": "object",
+   "fields": {
+    "climate": {
+     "type": "ebusreg_energy_series!"
+    },
+    "dhw": {
+     "type": "ebusreg_energy_series!"
+    }
+   }
+  },
+  "ebusreg_energy_point_meta": {
+   "kind": "object",
+   "fields": {
+    "age_seconds": {
+     "type": "Float"
+    },
+    "freshness_state": {
+     "type": "String!"
+    },
+    "last_observed_utc": {
+     "type": "String"
+    },
+    "provenance": {
+     "type": "String!"
+    },
+    "stale": {
+     "type": "Boolean!"
+    }
+   }
+  },
+  "ebusreg_energy_series": {
+   "kind": "object",
+   "fields": {
+    "monthly": {
+     "type": "[Float!]"
+    },
+    "monthly_meta": {
+     "type": "[ebusreg_energy_point_meta!]"
+    },
+    "today": {
+     "type": "Float!"
+    },
+    "today_meta": {
+     "type": "ebusreg_energy_point_meta!"
+    },
+    "yearly": {
+     "type": "[Float!]"
+    },
+    "yearly_meta": {
+     "type": "[ebusreg_energy_point_meta!]"
+    }
+   }
+  },
+  "ebusreg_energy_totals": {
+   "kind": "object",
+   "fields": {
+    "electric": {
+     "type": "ebusreg_energy_channel!"
+    },
+    "gas": {
+     "type": "ebusreg_energy_channel!"
+    },
+    "solar": {
+     "type": "ebusreg_energy_channel!"
+    }
+   }
+  },
+  "ebusreg_field": {
+   "kind": "object",
+   "fields": {
+    "name": {
+     "type": "String!"
+    },
+    "size": {
+     "type": "Int!"
+    },
+    "type": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_fm5_interpretation": {
+   "kind": "object",
+   "fields": {
+    "degraded_reason": {
+     "type": "String!"
+    },
+    "evidence_revision": {
+     "type": "String!"
+    },
+    "mode": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_method": {
+   "kind": "object",
+   "fields": {
+    "name": {
+     "type": "String!"
+    },
+    "primary": {
+     "type": "Int!"
+    },
+    "read_only": {
+     "type": "Boolean!"
+    },
+    "response": {
+     "type": "ebusreg_response_schema!"
+    },
+    "secondary": {
+     "type": "Int!"
+    }
+   }
+  },
+  "ebusreg_observe_first_feature_flag_state": {
+   "kind": "object",
+   "fields": {
+    "external_write_policy": {
+     "type": "String!"
+    },
+    "last_updated_at": {
+     "type": "String"
+    },
+    "normalizations": {
+     "type": "[String!]!"
+    },
+    "observe_first_enabled": {
+     "type": "Boolean!"
+    },
+    "passive_config_direct_apply": {
+     "type": "Boolean!"
+    },
+    "passive_state_direct_apply": {
+     "type": "Boolean!"
+    }
+   }
+  },
+  "ebusreg_plane": {
+   "kind": "object",
+   "fields": {
+    "methods": {
+     "type": "[ebusreg_method!]!"
+    },
+    "name": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_projection": {
+   "kind": "object",
+   "fields": {
+    "edges": {
+     "type": "[ebusreg_projection_edge!]!"
+    },
+    "nodes": {
+     "type": "[ebusreg_projection_node!]!"
+    },
+    "plane": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_projection_edge": {
+   "kind": "object",
+   "fields": {
+    "from": {
+     "type": "String!"
+    },
+    "id": {
+     "type": "String!"
+    },
+    "to": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_projection_node": {
+   "kind": "object",
+   "fields": {
+    "canonical_path": {
+     "type": "String!"
+    },
+    "id": {
+     "type": "String!"
+    },
+    "path": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_query": {
+   "kind": "object",
+   "fields": {
+    "adapter_hardware_info": {
+     "type": "ebusreg_adapter_hardware_info"
+    },
+    "boiler_status": {
+     "type": "ebusreg_boiler_status"
+    },
+    "bus_identification_evidence": {
+     "type": "ebusreg_bus_identification_evidence!",
+     "args": {
+      "limit": "Int"
+     }
+    },
+    "bus_messages": {
+     "type": "ebusreg_bus_messages_list",
+     "args": {
+      "limit": "Int"
+     }
+    },
+    "bus_periodicity": {
+     "type": "ebusreg_bus_periodicity_list",
+     "args": {
+      "limit": "Int"
+     }
+    },
+    "bus_summary": {
+     "type": "ebusreg_bus_summary"
+    },
+    "circuits": {
+     "type": "[ebusreg_circuit_status!]"
+    },
+    "cylinders": {
+     "type": "[ebusreg_cylinder_status!]"
+    },
+    "device": {
+     "type": "ebusreg_device",
+     "args": {
+      "address": "Int"
+     }
+    },
+    "devices": {
+     "type": "[ebusreg_device!]!"
+    },
+    "dhw": {
+     "type": "ebusreg_dhw_status"
+    },
+    "energy_totals": {
+     "type": "ebusreg_energy_totals"
+    },
+    "fm5_interpretation": {
+     "type": "ebusreg_fm5_interpretation!"
+    },
+    "fm5_semantic_mode": {
+     "type": "String!"
+    },
+    "radio_devices": {
+     "type": "[ebusreg_radio_device!]"
+    },
+    "schedules": {
+     "type": "ebusreg_schedule_status"
+    },
+    "solar": {
+     "type": "ebusreg_solar_status"
+    },
+    "system": {
+     "type": "ebusreg_system_status"
+    },
+    "vaillant_regulator_capability": {
+     "type": "String!"
+    },
+    "zones": {
+     "type": "[ebusreg_zone!]"
+    }
+   }
+  },
+  "ebusreg_radio_device": {
+   "kind": "object",
+   "fields": {
+    "device_class_address": {
+     "type": "Int"
+    },
+    "device_connected": {
+     "type": "Boolean"
+    },
+    "device_model": {
+     "type": "String!"
+    },
+    "device_paired": {
+     "type": "Boolean"
+    },
+    "firmware_version": {
+     "type": "String"
+    },
+    "group": {
+     "type": "Int!"
+    },
+    "hardware_identifier": {
+     "type": "Int"
+    },
+    "instance": {
+     "type": "Int!"
+    },
+    "reception_strength": {
+     "type": "Int"
+    },
+    "remote_control_address": {
+     "type": "Int"
+    },
+    "room_humidity_pct": {
+     "type": "Float"
+    },
+    "room_temperature_c": {
+     "type": "Float"
+    },
+    "slot_mode": {
+     "type": "String!"
+    },
+    "zone_assignment": {
+     "type": "Int"
+    }
+   }
+  },
+  "ebusreg_response_schema": {
+   "kind": "object",
+   "fields": {
+    "fields": {
+     "type": "[ebusreg_field!]!"
+    }
+   }
+  },
+  "ebusreg_schedule_config": {
+   "kind": "object",
+   "fields": {
+    "has_temperature": {
+     "type": "Boolean!"
+    },
+    "max_slots": {
+     "type": "Int!"
+    },
+    "max_temp_c": {
+     "type": "Float"
+    },
+    "min_duration": {
+     "type": "Int!"
+    },
+    "min_temp_c": {
+     "type": "Float"
+    },
+    "temp_slots": {
+     "type": "Int!"
+    },
+    "time_resolution": {
+     "type": "Int!"
+    }
+   }
+  },
+  "ebusreg_schedule_day_program": {
+   "kind": "object",
+   "fields": {
+    "slots": {
+     "type": "[ebusreg_schedule_timer_slot!]"
+    },
+    "weekday": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_schedule_program": {
+   "kind": "object",
+   "fields": {
+    "config": {
+     "type": "ebusreg_schedule_config"
+    },
+    "days": {
+     "type": "[ebusreg_schedule_day_program!]"
+    },
+    "hc": {
+     "type": "String!"
+    },
+    "slots_used": {
+     "type": "[Int!]"
+    },
+    "zone": {
+     "type": "Int!"
+    }
+   }
+  },
+  "ebusreg_schedule_status": {
+   "kind": "object",
+   "fields": {
+    "programs": {
+     "type": "[ebusreg_schedule_program!]"
+    }
+   }
+  },
+  "ebusreg_schedule_timer_slot": {
+   "kind": "object",
+   "fields": {
+    "end_hour": {
+     "type": "Int!"
+    },
+    "end_minute": {
+     "type": "Int!"
+    },
+    "start_hour": {
+     "type": "Int!"
+    },
+    "start_minute": {
+     "type": "Int!"
+    },
+    "temperature_c": {
+     "type": "Float"
+    },
+    "temperature_raw": {
+     "type": "Int"
+    }
+   }
+  },
+  "ebusreg_solar_status": {
+   "kind": "object",
+   "fields": {
+    "collector_temperature_c": {
+     "type": "Float"
+    },
+    "current_yield": {
+     "type": "Float"
+    },
+    "function_mode": {
+     "type": "Boolean"
+    },
+    "pump_active": {
+     "type": "Boolean"
+    },
+    "pump_hours": {
+     "type": "Float"
+    },
+    "return_temperature_c": {
+     "type": "Float"
+    },
+    "solar_enabled": {
+     "type": "Boolean"
+    }
+   }
+  },
+  "ebusreg_system_config": {
+   "kind": "object",
+   "fields": {
+    "adaptive_heating_curve_enabled": {
+     "type": "Boolean"
+    },
+    "dhw_flow_temperature_setpoint_maximum": {
+     "type": "Float"
+    },
+    "dhw_outdoor_bivalence_temperature_limit": {
+     "type": "Float"
+    },
+    "dhw_outdoor_bivalence_temperature_limit_bound": {
+     "type": "ebusreg_system_config_bound"
+    },
+    "heating_flow_temperature_setpoint_maximum_at_heat_pump_fault": {
+     "type": "Float"
+    },
+    "heating_outdoor_alternative_temperature_limit": {
+     "type": "Float"
+    },
+    "heating_outdoor_bivalence_temperature_limit": {
+     "type": "Float"
+    },
+    "installer_access_code": {
+     "type": "Int"
+    },
+    "installer_name": {
+     "type": "String"
+    },
+    "installer_phone_number": {
+     "type": "String"
+    },
+    "maintenance_date": {
+     "type": "String"
+    },
+    "room_humidity_limit_maximum": {
+     "type": "Int"
+    }
+   }
+  },
+  "ebusreg_system_config_bound": {
+   "kind": "object",
+   "fields": {
+    "max_c": {
+     "type": "Float!"
+    },
+    "min_c": {
+     "type": "Float!"
+    },
+    "narrowed_only": {
+     "type": "Boolean!"
+    },
+    "profile": {
+     "type": "String!"
+    },
+    "reason": {
+     "type": "String!"
+    },
+    "source": {
+     "type": "String!"
+    }
+   }
+  },
+  "ebusreg_system_properties": {
+   "kind": "object",
+   "fields": {
+    "functional_module_configuration_code": {
+     "type": "Int"
+    },
+    "hydraulic_scheme_code": {
+     "type": "Int"
+    }
+   }
+  },
+  "ebusreg_system_state": {
+   "kind": "object",
+   "fields": {
+    "dhw_cylinder_bottom_temperature": {
+     "type": "Float"
+    },
+    "dhw_cylinder_top_temperature": {
+     "type": "Float"
+    },
+    "flow_temperature": {
+     "type": "Float"
+    },
+    "maintenance_active": {
+     "type": "Boolean"
+    },
+    "outdoor_temperature": {
+     "type": "Float"
+    },
+    "outdoor_temperature_daily_average": {
+     "type": "Float"
+    },
+    "system_off": {
+     "type": "Boolean"
+    },
+    "water_pressure": {
+     "type": "Float"
+    }
+   }
+  },
+  "ebusreg_system_status": {
+   "kind": "object",
+   "fields": {
+    "config": {
+     "type": "ebusreg_system_config!"
+    },
+    "gateway_brand": {
+     "type": "String"
+    },
+    "gateway_vendor": {
+     "type": "String"
+    },
+    "properties": {
+     "type": "ebusreg_system_properties!"
+    },
+    "resource_id": {
+     "type": "String"
+    },
+    "state": {
+     "type": "ebusreg_system_state!"
+    }
+   }
+  },
+  "ebusreg_zone": {
+   "kind": "object",
+   "fields": {
+    "config": {
+     "type": "ebusreg_zone_config!"
+    },
+    "id": {
+     "type": "String!"
+    },
+    "name": {
+     "type": "String!"
+    },
+    "resource_id": {
+     "type": "String"
+    },
+    "state": {
+     "type": "ebusreg_zone_state!"
+    }
+   }
+  },
+  "ebusreg_zone_config": {
+   "kind": "object",
+   "fields": {
+    "allowed_modes": {
+     "type": "[String!]"
+    },
+    "associated_circuit": {
+     "type": "Int"
+    },
+    "circuit_type": {
+     "type": "String!"
+    },
+    "operating_mode": {
+     "type": "String!"
+    },
+    "operation_mode_changeable": {
+     "type": "Boolean"
+    },
+    "preset": {
+     "type": "String!"
+    },
+    "quick_veto": {
+     "type": "Boolean!"
+    },
+    "quick_veto_expiry": {
+     "type": "String!"
+    },
+    "room_temperature_zone_mapping": {
+     "type": "Int"
+    },
+    "source_label": {
+     "type": "String"
+    },
+    "target_temp_c": {
+     "type": "Float"
+    },
+    "zone_holiday_end_clock_time": {
+     "type": "String!"
+    },
+    "zone_holiday_end_date": {
+     "type": "String!"
+    },
+    "zone_holiday_start_clock_time": {
+     "type": "String!"
+    },
+    "zone_holiday_start_date": {
+     "type": "String!"
+    },
+    "zone_quick_veto_time": {
+     "type": "Float"
+    },
+    "zone_room_temperature_setpoint_at_holiday": {
+     "type": "Float"
+    },
+    "zone_room_temperature_setpoint_at_quick_veto": {
+     "type": "Float"
+    }
+   }
+  },
+  "ebusreg_zone_state": {
+   "kind": "object",
+   "fields": {
+    "heating_demand_pct": {
+     "type": "Float"
+    },
+    "hvac_action": {
+     "type": "String!"
+    },
+    "zone_room_humidity": {
+     "type": "Float"
+    },
+    "zone_room_temperature": {
+     "type": "Float"
+    },
+    "zone_special_function_mode": {
+     "type": "String!"
+    },
+    "zone_valve_position": {
+     "type": "Float"
+    }
+   }
+  },
   "energy_channel": {
    "kind": "object",
    "fields": {
@@ -1146,6 +2704,32 @@
     "UNKNOWN"
    ]
   },
+  "member_key": {
+   "kind": "object",
+   "fields": {
+    "instance": {
+     "type": "String!"
+    },
+    "local": {
+     "type": "String!"
+    },
+    "namespace": {
+     "type": "String!"
+    },
+    "node": {
+     "type": "String!"
+    }
+   }
+  },
+  "member_key_input": {
+   "kind": "input_object",
+   "input_fields": {
+    "instance": "String!",
+    "local": "String!",
+    "namespace": "String!",
+    "node": "String!"
+   }
+  },
   "method": {
    "kind": "object",
    "fields": {
@@ -1169,6 +2753,13 @@
   "mutation": {
    "kind": "object",
    "fields": {
+    "ebusreg_call": {
+     "type": "tree_method_result",
+     "args": {
+      "input": "String",
+      "key": "member_key_input!"
+     }
+    },
     "invoke": {
      "type": "invoke_result",
      "args": {
@@ -1227,6 +2818,13 @@
       "slots": "String!",
       "weekday": "Int!",
       "zone": "Int!"
+     }
+    },
+    "tree_call": {
+     "type": "tree_method_result",
+     "args": {
+      "method": "String!",
+      "request": "semantic_operation_input!"
      }
     }
    }
@@ -1361,6 +2959,25 @@
     "dhw": {
      "type": "dhw_status"
     },
+    "ebusreg_describe": {
+     "type": "tree_descriptor",
+     "args": {
+      "facet": "tree_member_facet!",
+      "key": "member_key_input!"
+     }
+    },
+    "ebusreg_read": {
+     "type": "tree_attribute",
+     "args": {
+      "key": "member_key_input!"
+     }
+    },
+    "ebusreg_view_ebusreg_query": {
+     "type": "ebusreg_query",
+     "args": {
+      "instance": "String!"
+     }
+    },
     "energy_totals": {
      "type": "energy_totals"
     },
@@ -1442,6 +3059,14 @@
     },
     "system": {
      "type": "system_status"
+    },
+    "tree_list": {
+     "type": "tree_page",
+     "args": {
+      "node": "String",
+      "page_size": "Int",
+      "page_token": "String"
+     }
     },
     "vaillant_capabilities": {
      "type": "vaillant_capabilities",
@@ -1759,6 +3384,40 @@
     },
     "path": {
      "type": "[String!]!"
+    }
+   }
+  },
+  "semantic_compound_execution": {
+   "kind": "object",
+   "fields": {
+    "partial": {
+     "type": "Boolean!"
+    },
+    "steps": {
+     "type": "[semantic_compound_step!]!"
+    }
+   }
+  },
+  "semantic_compound_step": {
+   "kind": "object",
+   "fields": {
+    "acknowledgement": {
+     "type": "String"
+    },
+    "attempted": {
+     "type": "Boolean!"
+    },
+    "delivery": {
+     "type": "String"
+    },
+    "name": {
+     "type": "String!"
+    },
+    "readback_relation": {
+     "type": "String"
+    },
+    "reason": {
+     "type": "String"
     }
    }
   },
@@ -2263,6 +3922,9 @@
    "fields": {
     "acknowledgement": {
      "type": "String"
+    },
+    "compound_execution": {
+     "type": "semantic_compound_execution"
     },
     "delivery": {
      "type": "String"
@@ -2958,6 +4620,7 @@
     "boolean": "Boolean",
     "kind": "String!",
     "quantity": "semantic_quantity_input",
+    "records": "[[semantic_typed_field_input!]!]",
     "symbol": "semantic_symbol_input",
     "symbols": "[semantic_symbol_input!]",
     "text": "String",
@@ -3022,6 +4685,13 @@
     },
     "dhw_update": {
      "type": "dhw_status"
+    },
+    "ebusreg_subscribe": {
+     "type": "tree_stream_event",
+     "args": {
+      "input": "String",
+      "key": "member_key_input!"
+     }
     },
     "energy_update": {
      "type": "energy_totals"
@@ -3155,6 +4825,342 @@
     },
     "state": {
      "type": "system_state!"
+    }
+   }
+  },
+  "tree_attribute": {
+   "kind": "object",
+   "fields": {
+    "descriptor": {
+     "type": "tree_descriptor!"
+    },
+    "value": {
+     "type": "tree_value"
+    }
+   }
+  },
+  "tree_decimal": {
+   "kind": "object",
+   "fields": {
+    "coefficient": {
+     "type": "String!"
+    },
+    "exponent10": {
+     "type": "Int!"
+    }
+   }
+  },
+  "tree_descriptor": {
+   "kind": "object",
+   "fields": {
+    "bounds": {
+     "type": "tree_value_limits"
+    },
+    "channel": {
+     "type": "String"
+    },
+    "contract": {
+     "type": "String"
+    },
+    "domain": {
+     "type": "String"
+    },
+    "driver": {
+     "type": "String"
+    },
+    "instance": {
+     "type": "String"
+    },
+    "key": {
+     "type": "member_key"
+    },
+    "kind": {
+     "type": "String!"
+    },
+    "level": {
+     "type": "String"
+    },
+    "local": {
+     "type": "String"
+    },
+    "mode": {
+     "type": "String"
+    },
+    "namespace": {
+     "type": "String"
+    },
+    "node_kind": {
+     "type": "String"
+    },
+    "ref": {
+     "type": "String!"
+    },
+    "schema": {
+     "type": "String"
+    },
+    "scope": {
+     "type": "String"
+    },
+    "state": {
+     "type": "tree_instance_state"
+    },
+    "subject": {
+     "type": "tree_node_ref"
+    },
+    "unit": {
+     "type": "String"
+    },
+    "visibility": {
+     "type": "String"
+    },
+    "withdrawn": {
+     "type": "Boolean!"
+    }
+   }
+  },
+  "tree_entry": {
+   "kind": "object",
+   "fields": {
+    "attribute": {
+     "type": "tree_attribute"
+    },
+    "method": {
+     "type": "tree_method"
+    },
+    "node": {
+     "type": "tree_node"
+    },
+    "stream": {
+     "type": "tree_stream"
+    }
+   }
+  },
+  "tree_evidence_ref": {
+   "kind": "object",
+   "fields": {
+    "access": {
+     "type": "String!"
+    },
+    "contract": {
+     "type": "String!"
+    },
+    "digest": {
+     "type": "String!"
+    },
+    "kind": {
+     "type": "String!"
+    },
+    "owner": {
+     "type": "String!"
+    },
+    "redaction": {
+     "type": "String!"
+    }
+   }
+  },
+  "tree_instance_state": {
+   "kind": "object",
+   "fields": {
+    "generation": {
+     "type": "String!"
+    },
+    "name": {
+     "type": "String!"
+    }
+   }
+  },
+  "tree_member_facet": {
+   "kind": "enum",
+   "enum_values": [
+    "attributes",
+    "methods",
+    "streams"
+   ]
+  },
+  "tree_method": {
+   "kind": "object",
+   "fields": {
+    "descriptor": {
+     "type": "tree_descriptor!"
+    }
+   }
+  },
+  "tree_method_result": {
+   "kind": "object",
+   "fields": {
+    "acknowledgement": {
+     "type": "String"
+    },
+    "compound_execution": {
+     "type": "semantic_compound_execution"
+    },
+    "delivery": {
+     "type": "String"
+    },
+    "error": {
+     "type": "String"
+    },
+    "kernel_outcome": {
+     "type": "String"
+    },
+    "native": {
+     "type": "String"
+    },
+    "readback_relation": {
+     "type": "String"
+    },
+    "reason": {
+     "type": "String"
+    },
+    "status": {
+     "type": "String"
+    }
+   }
+  },
+  "tree_node": {
+   "kind": "object",
+   "fields": {
+    "descriptor": {
+     "type": "tree_descriptor!"
+    }
+   }
+  },
+  "tree_node_ref": {
+   "kind": "object",
+   "fields": {
+    "bridge": {
+     "type": "String!"
+    },
+    "id": {
+     "type": "String!"
+    }
+   }
+  },
+  "tree_page": {
+   "kind": "object",
+   "fields": {
+    "cut": {
+     "type": "String!"
+    },
+    "entries": {
+     "type": "[tree_entry!]!"
+    },
+    "next": {
+     "type": "String"
+    },
+    "node": {
+     "type": "tree_node!"
+    }
+   }
+  },
+  "tree_quantity": {
+   "kind": "object",
+   "fields": {
+    "number": {
+     "type": "tree_decimal!"
+    },
+    "unit": {
+     "type": "String!"
+    }
+   }
+  },
+  "tree_stream": {
+   "kind": "object",
+   "fields": {
+    "descriptor": {
+     "type": "tree_descriptor!"
+    }
+   }
+  },
+  "tree_stream_event": {
+   "kind": "object",
+   "fields": {
+    "native": {
+     "type": "String!"
+    }
+   }
+  },
+  "tree_time_point": {
+   "kind": "object",
+   "fields": {
+    "clock_id": {
+     "type": "String!"
+    },
+    "uncertainty_ns": {
+     "type": "String!"
+    },
+    "unix_nanoseconds": {
+     "type": "String!"
+    }
+   }
+  },
+  "tree_value": {
+   "kind": "object",
+   "fields": {
+    "age": {
+     "type": "String"
+    },
+    "cut": {
+     "type": "String!"
+    },
+    "derived": {
+     "type": "Boolean!"
+    },
+    "encoded": {
+     "type": "String"
+    },
+    "freshness": {
+     "type": "String"
+    },
+    "instance": {
+     "type": "tree_instance_state"
+    },
+    "name": {
+     "type": "String"
+    },
+    "pinned": {
+     "type": "Boolean!"
+    },
+    "raw": {
+     "type": "String"
+    },
+    "received_at": {
+     "type": "tree_time_point"
+    },
+    "ref": {
+     "type": "String!"
+    },
+    "revision": {
+     "type": "String"
+    },
+    "status": {
+     "type": "String!"
+    },
+    "unit": {
+     "type": "String"
+    },
+    "verification": {
+     "type": "String"
+    }
+   }
+  },
+  "tree_value_limits": {
+   "kind": "object",
+   "fields": {
+    "evidence": {
+     "type": "[tree_evidence_ref!]!"
+    },
+    "max": {
+     "type": "tree_quantity"
+    },
+    "min": {
+     "type": "tree_quantity"
+    },
+    "origin": {
+     "type": "String!"
+    },
+    "step": {
+     "type": "tree_quantity"
     }
    }
   },

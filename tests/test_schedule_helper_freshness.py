@@ -8,6 +8,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from ebusreg_fixtures import EbusListingClient, call_reply, member_call
 from custom_components.helianthus.const import (
     CONF_DHW_SCHEDULE_HELPER,
     CONF_ZONE_SCHEDULE_HELPERS,
@@ -19,13 +20,15 @@ from custom_components.helianthus.entry_schedule_helpers import (
 )
 
 
-class _FakeClient:
+class _FakeClient(EbusListingClient):
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    async def mutation(self, _query: str, variables: dict) -> dict:
-        self.calls.append(variables)
-        return {"invoke": {"ok": True}}
+    async def mutation(self, query: str, variables: dict) -> dict:
+        method, arguments = member_call(query, variables)
+        assert method == "invoke"
+        self.calls.append(arguments)
+        return call_reply({"ok": True})
 
 
 class _FakeSemanticCoordinator:

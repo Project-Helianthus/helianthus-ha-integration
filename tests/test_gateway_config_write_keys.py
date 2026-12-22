@@ -2,7 +2,7 @@
 
 The accepted keys come from the gateway's published setter-key file, copied
 verbatim to ``fixtures/gateway_config_setter_keys.json``. Each write is
-identified by its mutation root and its ``field`` value; the tests pin both.
+identified by its driver method and its ``field`` value; the tests pin both.
 No control sends a key the file marks provisional: the meaning of such a
 register is open, so a consumer control does not write it.
 """
@@ -16,6 +16,7 @@ import re
 
 import pytest
 
+from ebusreg_fixtures import EbusListingClient, call_reply, member_call
 from test_entity_translations import catalog_entity_name
 from test_system import (
     _build_payload,
@@ -69,7 +70,7 @@ FORMER_VALUES = {
     "installer_menu_code",
 }
 
-# (control kind, display label) -> (mutation root, field value sent).
+# (control kind, display label) -> (driver method, field value sent).
 EXPECTED_WRITES = {
     ("system_number", "HC Bivalence Point"): ("set_system_config", "heating_outdoor_bivalence_temperature_limit"),
     ("system_number", "DHW Bivalence Point"): ("set_system_config", "dhw_outdoor_bivalence_temperature_limit"),
@@ -90,29 +91,18 @@ EXPECTED_WRITES = {
     ("boiler_text", "Boiler Installer Phone"): ("set_boiler_config", "installer_phone_number"),
 }
 
-_ROOT = re.compile(r"^\s*(set_[a-z]+_config)\(field: \$field, value: \$value\)", re.MULTILINE)
-
-
-class _RecordingClient:
+class _RecordingClient(EbusListingClient):
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict]] = []
 
     async def mutation(self, query: str, variables: dict):  # noqa: ANN201
-        self.calls.append((query, dict(variables)))
-        root = _ROOT.search(query)
-        assert root is not None, query
-        return {root.group(1): {"success": True, "error": None}}
+        self.calls.append(member_call(query, variables))
+        return call_reply({"success": True, "error": None})
 
 
-def _mutation_root(query: str) -> str:
-    roots = _ROOT.findall(query)
-    assert len(roots) == 1, query
-    return roots[0]
-
-
-def _write_identity(query: str, variables: dict) -> tuple[str, str]:
-    assert set(variables) == {"field", "value"}
-    return _mutation_root(query), variables["field"]
+def _write_identity(method: str, arguments: dict) -> tuple[str, str]:
+    assert set(arguments) == {"field", "value"}
+    return method, arguments["field"]
 
 
 def _check_write(identity: tuple[str, str]) -> None:
@@ -201,8 +191,7 @@ def test_every_config_write_control_sends_an_accepted_key_of_its_mutation() -> N
         before = len(client.calls)
         _write_once(entity)
         assert len(client.calls) == before + 1
-        query, variables = client.calls[-1]
-        identity = _write_identity(query, variables)
+        identity = _write_identity(*client.calls[-1])
         _check_write(identity)
         assert not hasattr(entity, "_attr_name")
         label = catalog_entity_name(_catalog_platform(entity), entity._attr_translation_key)
@@ -268,9 +257,9 @@ def test_every_canonical_system_and_boiler_write_key_is_accepted() -> None:
         # field: an accepted key the file marks provisional, under its own setter.
         ("set_boiler_config", "central_heating_pump_mode"),
         ("set_zone_config", "heating_zone_operating_mode"),
-        # mutation root: a provisional key sent to another setter.
+        # driver method: a provisional key sent to another setter.
         ("set_system_config", "central_heating_pump_mode"),
-        # mutation root: an accepted key sent to the other setter.
+        # driver method: an accepted key sent to the other setter.
         ("set_boiler_config", "heating_outdoor_bivalence_temperature_limit"),
         ("set_system_config", "maximum_heating_flow_temperature_setpoint"),
         ("set_zone_config", "installer_name"),
