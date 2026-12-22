@@ -378,8 +378,8 @@ def test_successful_admin_boundary_setup_and_final_unload_close_session_and_remo
             self.services = Services()
 
     hass = Hass()
-    first = asyncio.run(component.async_setup_eebus_admin_boundary(hass, entry_id="one", origin="https://gateway.example.test", instance_guid="guid-one", session=Session()))
-    second = asyncio.run(component.async_setup_eebus_admin_boundary(hass, entry_id="two", origin="https://gateway.example.test", instance_guid="guid-two", session=Session()))
+    first = asyncio.run(component.async_setup_eebus_admin_boundary(hass, entry_id="one", origin="https://gateway.example.test", graphql_url="https://gateway.example.test/graphql", instance_guid="guid-one", session=Session()))
+    second = asyncio.run(component.async_setup_eebus_admin_boundary(hass, entry_id="two", origin="https://gateway.example.test", graphql_url="https://gateway.example.test/graphql", instance_guid="guid-two", session=Session()))
     assert first.client is not second.client
     assert hass.services.registered
     asyncio.run(component.async_unload_eebus_admin_boundary(hass, entry_id="one", session=first.session))

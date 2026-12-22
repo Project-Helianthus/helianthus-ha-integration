@@ -1,21 +1,45 @@
-"""Typed, same-origin eeBUS operator-admin v1 client."""
+"""Typed eeBUS operator-admin v1 client over the eebusreg driver namespace."""
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 CONTRACT = "helianthus.eebus.operator-admin.v1"
 MAX_BODY_BYTES = 64 * 1024
+# A reply arrives as base64 inside a GraphQL result, and the installation
+# listing holds one entry per child of the installation.
+_MAX_CALL_RESPONSE_BYTES = 2 * MAX_BODY_BYTES
+_MAX_LIST_RESPONSE_BYTES = 1024 * 1024
+DRIVER_NAMESPACE = "eebusreg"
+DRIVER_INSTANCE = "eebus.primary"
+# Without a node the listing starts at the installation root, and without a page
+# size it holds every child.
+TREE_LIST_QUERY = """query EebusDriverInstance {
+  tree_list {
+    entries { node { descriptor { ref driver instance } } }
+  }
+}
+"""
+DRIVER_CALL_MUTATION = """mutation EebusDriverCall($key: member_key_input!, $input: String) {
+  eebusreg_call(key: $key, input: $input) { native error }
+}
+"""
+_BOUNDARY_UNAVAILABLE = "admin_boundary_unavailable"
+_MISSING_MEMBER = "dangling_reference"
+# The driver's text, not a code, when confirm or cancel names no candidate.
+_ABSENT_CANDIDATE = "candidate is absent"
+# The driver writes its absent expiry as this time on rows of the other views.
+_ABSENT_TIME = "0001-01-01T00:00:00Z"
 _VIEWS = frozenset({"status", "trusted", "connected", "discovered", "candidate"})
 _SKI = re.compile(r"[0-9a-f]{40}")
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{1,256}")
-_ACTION_ID = re.compile(r"[0-9a-f]{64}")
 _DATA_HASH = re.compile(r"sha256:[0-9a-f]{64}")
 _RFC3339_UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z")
 _UNSET = object()
@@ -44,175 +68,73 @@ _ACTION_OUTCOMES = frozenset(
         "pin_protocol_error",
     }
 )
-_HTTP_ERROR_CODES: dict[str, dict[int, frozenset[str]]] = {
-    "status": {
-        503: frozenset({"admin_boundary_unavailable"}),
-        422: frozenset({"unknown_state"}),
+_READ_ERRORS = frozenset({"invalid_request", "admin_boundary_unavailable", "unknown_state"})
+_ACTION_ERRORS = _READ_ERRORS | {"state_conflict", "idempotency_conflict"}
+_AVAILABILITY_ERRORS = frozenset({"listener_unavailable", "discovery_unavailable"})
+_SELECTION_ERRORS = _ACTION_ERRORS | _AVAILABILITY_ERRORS | {
+    "identity_mismatch",
+    "pairing_closed",
+    "observation_stale",
+    "candidate_busy",
+    "trust_denied",
+}
+# The codes each operation accepts from the driver.
+_ERROR_CODES: dict[str, frozenset[str]] = {
+    "status": frozenset({"admin_boundary_unavailable", "unknown_state"}),
+    "partners": _READ_ERRORS,
+    "spine": frozenset(
+        {
+            "disconnected",
+            "snapshot_expired",
+            "admin_boundary_unavailable",
+            "spine_topology_unavailable",
+        }
+    ),
+    "open_pairing_window": _ACTION_ERRORS | _AVAILABILITY_ERRORS | {"pairing_closed"},
+    "close_pairing_window": _ACTION_ERRORS,
+    "select": _SELECTION_ERRORS,
+    "connect": _SELECTION_ERRORS
+    | {
+        "endpoint_scope_unavailable",
+        "association_incomplete",
+        "attempt_timeout",
+        "disconnected",
+        "pin_required",
+        "pin_optional",
+        "pin_busy",
+        "pin_rejected",
+        "pin_unavailable",
+        "pin_protocol_error",
     },
-    "partners": {
-        400: frozenset({"invalid_request"}),
-        503: frozenset({"admin_boundary_unavailable"}),
-        422: frozenset({"unknown_state"}),
+    "confirm": _ACTION_ERRORS
+    | {
+        "identity_mismatch",
+        "candidate_expired",
+        "candidate_busy",
+        "association_incomplete",
+        "persistence_failure",
+        "trust_denied",
     },
-    "spine": {
-        409: frozenset({"disconnected", "snapshot_expired"}),
-        503: frozenset(
-            {"admin_boundary_unavailable", "spine_topology_unavailable"}
-        ),
+    "cancel": _ACTION_ERRORS | {"candidate_expired", "candidate_busy"},
+    "retry_trusted": _ACTION_ERRORS
+    | _AVAILABILITY_ERRORS
+    | {
+        "snapshot_expired",
+        "observation_stale",
+        "backoff_active",
+        "candidate_busy",
+        "terminal_quarantine",
+        "association_incomplete",
+        "disconnected",
+        "trust_denied",
     },
-    "open_window": {
-        400: frozenset({"invalid_request"}),
-        409: frozenset(
-            {"state_conflict", "idempotency_conflict", "pairing_closed"}
-        ),
-        503: frozenset(
-            {
-                "admin_boundary_unavailable",
-                "listener_unavailable",
-                "discovery_unavailable",
-            }
-        ),
-        422: frozenset({"unknown_state"}),
-    },
-    "close_window": {
-        400: frozenset({"invalid_request"}),
-        409: frozenset({"state_conflict", "idempotency_conflict"}),
-        503: frozenset({"admin_boundary_unavailable"}),
-        422: frozenset({"unknown_state"}),
-    },
-    "select": {
-        400: frozenset({"invalid_request", "identity_mismatch"}),
-        409: frozenset(
-            {
-                "state_conflict",
-                "idempotency_conflict",
-                "pairing_closed",
-                "observation_stale",
-                "candidate_busy",
-            }
-        ),
-        503: frozenset(
-            {
-                "admin_boundary_unavailable",
-                "listener_unavailable",
-                "discovery_unavailable",
-            }
-        ),
-        422: frozenset({"trust_denied", "unknown_state"}),
-    },
-    "connect": {
-        400: frozenset({"invalid_request", "identity_mismatch"}),
-        409: frozenset(
-            {
-                "state_conflict",
-                "idempotency_conflict",
-                "pairing_closed",
-                "observation_stale",
-                "candidate_busy",
-            }
-        ),
-        503: frozenset(
-            {
-                "admin_boundary_unavailable",
-                "listener_unavailable",
-                "discovery_unavailable",
-                "pin_unavailable",
-            }
-        ),
-        422: frozenset(
-            {
-                "endpoint_scope_unavailable",
-                "association_incomplete",
-                "trust_denied",
-                "attempt_timeout",
-                "disconnected",
-                "pin_required",
-                "pin_optional",
-                "pin_busy",
-                "pin_rejected",
-                "pin_unavailable",
-                "pin_protocol_error",
-                "unknown_state",
-            }
-        ),
-    },
-    "confirm": {
-        400: frozenset({"invalid_request", "identity_mismatch"}),
-        409: frozenset(
-            {
-                "state_conflict",
-                "idempotency_conflict",
-                "candidate_expired",
-                "candidate_busy",
-                "association_incomplete",
-            }
-        ),
-        503: frozenset(
-            {"admin_boundary_unavailable", "persistence_failure"}
-        ),
-        422: frozenset({"trust_denied", "unknown_state"}),
-    },
-    "cancel": {
-        400: frozenset({"invalid_request"}),
-        409: frozenset(
-            {
-                "state_conflict",
-                "idempotency_conflict",
-                "candidate_expired",
-                "candidate_busy",
-            }
-        ),
-        503: frozenset({"admin_boundary_unavailable"}),
-        422: frozenset({"unknown_state"}),
-    },
-    "retry": {
-        400: frozenset({"invalid_request"}),
-        409: frozenset(
-            {
-                "state_conflict",
-                "snapshot_expired",
-                "idempotency_conflict",
-                "observation_stale",
-                "backoff_active",
-                "candidate_busy",
-            }
-        ),
-        503: frozenset(
-            {
-                "admin_boundary_unavailable",
-                "discovery_unavailable",
-                "listener_unavailable",
-                "terminal_quarantine",
-            }
-        ),
-        422: frozenset(
-            {
-                "association_incomplete",
-                "disconnected",
-                "trust_denied",
-                "unknown_state",
-            }
-        ),
-    },
-    "untrust": {
-        400: frozenset({"invalid_request"}),
-        409: frozenset(
-            {"state_conflict", "snapshot_expired", "idempotency_conflict"}
-        ),
-        503: frozenset(
-            {
-                "admin_boundary_unavailable",
-                "terminal_quarantine",
-                "persistence_failure",
-            }
-        ),
-        422: frozenset(
-            {
-                "revocation_withdrawal_incomplete",
-                "association_incomplete",
-                "unknown_state",
-            }
-        ),
+    "untrust": _ACTION_ERRORS
+    | {
+        "snapshot_expired",
+        "terminal_quarantine",
+        "persistence_failure",
+        "revocation_withdrawal_incomplete",
+        "association_incomplete",
     },
 }
 
@@ -228,68 +150,94 @@ class EEBusAdminV1ProtocolError(EEBusAdminV1Error):
         super().__init__("invalid_response")
 
 
-def _operation_for(method: str, suffix: str) -> str | None:
-    if method == "GET" and suffix == "/status":
-        return "status"
-    if method == "GET" and suffix.startswith("/partners?view="):
-        return "partners"
-    if method == "GET" and suffix.startswith("/partners/") and "/spine?" in suffix:
-        return "spine"
-    exact = {
-        ("POST", "/pairing-window:open"): "open_window",
-        ("POST", "/pairing-window:close"): "close_window",
-        ("POST", "/candidate:confirm"): "confirm",
-        ("POST", "/candidate:cancel"): "cancel",
-    }
-    if (method, suffix) in exact:
-        return exact[(method, suffix)]
-    if method == "POST" and suffix.startswith("/observations/") and suffix.endswith(":select"):
-        return "select"
-    if method == "POST" and suffix.startswith("/selections/") and suffix.endswith(":connect"):
-        return "connect"
-    if method == "POST" and suffix.startswith("/partners/") and suffix.endswith(":retry"):
-        return "retry"
-    if method == "DELETE" and suffix.startswith("/partners/") and suffix.endswith("/trust"):
-        return "untrust"
-    return None
+class _MissingMemberError(EEBusAdminV1Error):
+    """The tree does not hold the addressed node or method; nothing was called."""
+
+    def __init__(self) -> None:
+        super().__init__(_BOUNDARY_UNAVAILABLE)
 
 
-def _http_error_code(payload: Any, *, method: str, suffix: str, status: int) -> str:
-    operation = _operation_for(method, suffix)
-    if operation == "spine":
-        fallback = {
-            409: "snapshot_expired",
-            503: "admin_boundary_unavailable",
-        }.get(status, "invalid_response")
-    elif operation in {
-        "open_window",
-        "close_window",
-        "select",
-        "connect",
-        "confirm",
-        "cancel",
-        "retry",
-        "untrust",
-    }:
-        fallback = {
-            400: "invalid_request",
-            409: "state_conflict",
-            503: "admin_boundary_unavailable",
-            422: "unknown_state",
-        }.get(status, "invalid_response")
+def _graphql_failure(errors: Any) -> EEBusAdminV1Error:
+    """Reduce GraphQL errors to a code; their text stays here."""
+    for error in errors if isinstance(errors, list) else ():
+        extensions = error.get("extensions") if isinstance(error, dict) else None
+        if isinstance(extensions, dict) and extensions.get("code") == _MISSING_MEMBER:
+            return _MissingMemberError()
+    return EEBusAdminV1Error(_BOUNDARY_UNAVAILABLE)
+
+
+def _reply_code(reply: Any) -> str | None:
+    """Return the code of a refused read envelope or a refused mutation reply."""
+    if not isinstance(reply, dict):
+        return None
+    if set(reply) == {"code"}:
+        code = reply["code"]
     else:
-        fallback = {
-            503: "admin_boundary_unavailable",
-            422: "unknown_state",
-        }.get(status, "invalid_response")
-    allowed = _HTTP_ERROR_CODES.get(operation or "", {}).get(status)
-    if allowed is None or not isinstance(payload, dict) or set(payload) != {"contract", "request_id", "state_revision", "data", "error"}:
-        return fallback
-    error = payload.get("error")
-    code = error.get("code") if isinstance(error, dict) and set(error) == {"code"} else None
-    if payload.get("contract") != CONTRACT or not _is_opaque(payload.get("request_id")) or type(payload.get("state_revision")) is not int or not 0 <= payload["state_revision"] <= (1 << 64) - 1 or payload.get("data") is not None or code not in allowed:
-        return fallback
-    return code
+        error = reply.get("error")
+        if (
+            set(reply) != {"contract", "request_id", "state_revision", "data", "error"}
+            or reply["contract"] != CONTRACT
+            or not _is_opaque(reply["request_id"])
+            or not isinstance(error, dict)
+            or set(error) != {"code"}
+        ):
+            return None
+        code = error["code"]
+    return code if isinstance(code, str) else None
+
+
+def _refusal_code(operation: str, reply: Any, error: Any) -> str:
+    """Return the accepted code of a refused call; anything else fails closed."""
+    accepted = _ERROR_CODES[operation]
+    code = _reply_code(reply)
+    if code in accepted:
+        return code
+    if reply is None and error == _ABSENT_CANDIDATE and "candidate_expired" in accepted:
+        return "candidate_expired"
+    return "unknown_state" if "unknown_state" in accepted else _BOUNDARY_UNAVAILABLE
+
+
+def _decoded_native(native: Any) -> Any:
+    """Decode the JSON body a driver method returned; ``None`` when it returned none."""
+    if native is None:
+        return None
+    try:
+        body = base64.b64decode(native, validate=True)
+        if len(body) > MAX_BODY_BYTES:
+            raise EEBusAdminV1ProtocolError()
+        return json.loads(body)
+    except (TypeError, ValueError):
+        raise EEBusAdminV1ProtocolError() from None
+
+
+def _driver_instance(data: Any) -> tuple[str, str]:
+    """Return the name and node of the eeBUS driver instance from the root listing.
+
+    That is ``eebus.primary``, or the only instance of the driver when the host
+    names it otherwise. Several others are ambiguous, and none is chosen.
+    """
+    nodes: dict[str, str] = {}
+    try:
+        for entry in data["tree_list"]["entries"]:
+            descriptor = (entry["node"] or {}).get("descriptor") or {}
+            if descriptor.get("driver") == DRIVER_NAMESPACE:
+                nodes[descriptor["instance"]] = descriptor["ref"].removeprefix("/")
+    except (AttributeError, KeyError, TypeError):
+        raise EEBusAdminV1ProtocolError() from None
+    if DRIVER_INSTANCE in nodes:
+        return DRIVER_INSTANCE, nodes[DRIVER_INSTANCE]
+    if len(nodes) != 1:
+        raise EEBusAdminV1Error(_BOUNDARY_UNAVAILABLE)
+    return next(iter(nodes.items()))
+
+
+async def _read_bounded(content: Any, limit: int) -> bytes:
+    raw = bytearray()
+    while chunk := await content.read(limit + 1 - len(raw)):
+        raw += chunk
+        if len(raw) > limit:
+            raise EEBusAdminV1ProtocolError()
+    return bytes(raw)
 
 
 @dataclass(frozen=True)
@@ -321,12 +269,13 @@ class ActiveCandidateResponse:
     on_candidate_expired = clear
 
 
-def build_eebus_admin_base_url(value: str) -> str:
+def validated_graphql_url(value: str) -> str:
+    """Return the gateway GraphQL URL; one with user info, a query or a fragment is refused."""
     parsed = urlsplit(value)
     try:
         port = parsed.port
     except ValueError as exc:
-        raise ValueError("invalid origin") from exc
+        raise ValueError("invalid GraphQL URL") from exc
     if (
         parsed.scheme not in {"http", "https"}
         or not parsed.netloc
@@ -336,8 +285,8 @@ def build_eebus_admin_base_url(value: str) -> str:
         or parsed.fragment
         or (port is not None and not 1 <= port <= 65535)
     ):
-        raise ValueError("invalid origin")
-    return urlunsplit((parsed.scheme, parsed.netloc, "/admin/eebus/v1", "", ""))
+        raise ValueError("invalid GraphQL URL")
+    return value
 
 
 def _is_ski(value: Any) -> bool:
@@ -348,8 +297,9 @@ def _is_opaque(value: Any) -> bool:
     return isinstance(value, str) and _OPAQUE.fullmatch(value) is not None
 
 
-def _is_action_id(value: Any) -> bool:
-    return isinstance(value, str) and _ACTION_ID.fullmatch(value) is not None
+def valid_action_id(value: Any) -> bool:
+    """The contract publishes the action id as one opaque value, compared only for equality."""
+    return _is_opaque(value)
 
 
 def _is_count(value: Any) -> bool:
@@ -408,7 +358,7 @@ def _valid_active_action(value: Any) -> bool:
     required = {"action_id", "kind", "state", "retryable", "expiry"}
     if not required <= set(value) <= required | {"outcome"}:
         return False
-    if not _is_action_id(value["action_id"]) or value["kind"] != "connect":
+    if not valid_action_id(value["action_id"]) or value["kind"] != "connect":
         return False
     if value["state"] not in {"pending", "terminal"} or not isinstance(value["retryable"], bool) or not _is_rfc3339_utc(value["expiry"]):
         return False
@@ -446,16 +396,35 @@ def _valid_partners(view: str, data: dict[str, Any]) -> bool:
     )
 
 
+def _published_data(view: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy without absent expiries and with an unlisted outcome as ``unknown_state``."""
+    data = copy.deepcopy(data)
+    if view == "status":
+        action = data.get("active_action")
+        if (
+            isinstance(action, dict)
+            and action.get("state") == "terminal"
+            and _is_string(action.get("outcome"))
+            and action["outcome"] not in _ACTION_OUTCOMES
+        ):
+            action["outcome"] = "unknown_state"
+    elif view != "candidate" and isinstance(data.get("partners"), list):
+        for row in data["partners"]:
+            if isinstance(row, dict) and row.get("candidate_expires_at") == _ABSENT_TIME:
+                del row["candidate_expires_at"]
+    return data
+
+
 def parse_ha_admin_envelope(payload: Any, *, expected_view: str) -> HAAdminEnvelopeV1:
     if expected_view not in _VIEWS or not isinstance(payload, dict) or set(payload) != {"contract", "request_id", "state_revision", "data", "error"}:
         raise EEBusAdminV1ProtocolError()
     revision = payload["state_revision"]
     if payload["contract"] != CONTRACT or not _is_opaque(payload["request_id"]) or not _is_state_revision(revision) or payload["error"] is not None or not isinstance(payload["data"], dict):
         raise EEBusAdminV1ProtocolError()
-    data = payload["data"]
+    data = _published_data(expected_view, payload["data"])
     if not ((_valid_status(data) if expected_view == "status" else _valid_partners(expected_view, data))):
         raise EEBusAdminV1ProtocolError()
-    return HAAdminEnvelopeV1(payload["request_id"], revision, copy.deepcopy(data))
+    return HAAdminEnvelopeV1(payload["request_id"], revision, data)
 
 
 def _valid_spine_data(data: dict[str, Any]) -> bool:
@@ -498,133 +467,195 @@ class HAAdminMutationResultV1:
 
 
 def _parse_mutation(payload: Any, *, expected_extra: str | None = None) -> HAAdminMutationResultV1:
-    if not isinstance(payload, dict) or set(payload) != {"contract", "request_id", "state_revision", "data", "error"}:
+    """Parse a mutation reply; the driver omits ``replayed`` when it is false."""
+    required = {"state_revision", "outcome"} | ({expected_extra} if expected_extra else set())
+    if (
+        not isinstance(payload, dict)
+        or not required <= set(payload) <= required | {"replayed"}
+        or not _is_state_revision(payload["state_revision"])
+        or not _is_string(payload["outcome"], 128)
+        or not isinstance(payload.get("replayed", False), bool)
+        or (expected_extra is not None and not _is_opaque(payload[expected_extra]))
+    ):
         raise EEBusAdminV1ProtocolError()
-    data = payload.get("data")
-    if expected_extra not in {None, "selection_id", "action_id"}:
-        raise ValueError("invalid mutation shape")
-    required = {"outcome", "replayed"} | ({expected_extra} if expected_extra else set())
-    if payload.get("contract") != CONTRACT or not _is_opaque(payload.get("request_id")) or not _is_state_revision(payload.get("state_revision")) or payload.get("error") is not None or not isinstance(data, dict) or set(data) != required or not _is_string(data["outcome"], 128) or not isinstance(data["replayed"], bool) or (expected_extra == "selection_id" and not _is_opaque(data["selection_id"])) or (expected_extra == "action_id" and not _is_action_id(data["action_id"])):
-        raise EEBusAdminV1ProtocolError()
-    return HAAdminMutationResultV1(payload["state_revision"], data["outcome"], data["replayed"], data.get("selection_id"), data.get("action_id"))
+    return HAAdminMutationResultV1(
+        payload["state_revision"],
+        payload["outcome"],
+        payload.get("replayed", False),
+        payload.get("selection_id"),
+        payload.get("action_id"),
+    )
 
 
 class EEBusAdminV1Client:
-    def __init__(self, *, session: Any, base_url: str) -> None:
-        self._session = session
-        self._base_url = build_eebus_admin_base_url(base_url)
+    """Call the operator methods of the driver instance ``eebus.primary``."""
 
-    async def _request(self, method: str, suffix: str, *, body: dict[str, Any] | None = None, idempotency_key: str | None = None) -> Any:
-        headers = {"Accept": "application/json"}
-        kwargs: dict[str, Any] = {"headers": headers, "allow_redirects": False}
-        if body is not None:
-            headers.update({"Content-Type": "application/json", "Idempotency-Key": idempotency_key or ""})
-            kwargs["json"] = body
+    def __init__(self, *, session: Any, graphql_url: str) -> None:
+        self._session = session
+        self._graphql_url = validated_graphql_url(graphql_url)
+        self._driver: tuple[str, str] | None = None
+
+    async def _post(self, document: str, variables: dict[str, Any], *, limit: int) -> Any:
+        """Send one GraphQL document once and return its ``data``."""
         try:
-            request = getattr(self._session, method.lower())
-            async with request(self._base_url + suffix, **kwargs) as response:
-                status = getattr(response, "status", 200)
-                length = getattr(response, "content_length", None)
-                if length is not None and length > MAX_BODY_BYTES:
-                    raise EEBusAdminV1ProtocolError()
-                content = getattr(response, "content", None)
-                raw = await content.read(MAX_BODY_BYTES + 1) if content is not None else b""
-                if len(raw) > MAX_BODY_BYTES:
-                    raise EEBusAdminV1ProtocolError()
-                try:
-                    payload = json.loads(raw) if raw else await response.json()
-                except Exception:
-                    if status != 200:
-                        raise EEBusAdminV1Error(_http_error_code(None, method=method, suffix=suffix, status=status)) from None
-                    raise
-                if status != 200:
-                    raise EEBusAdminV1Error(_http_error_code(payload, method=method, suffix=suffix, status=status))
-                return payload
+            async with self._session.post(
+                self._graphql_url,
+                json={"query": document, "variables": variables},
+                headers={"Accept": "application/json"},
+                allow_redirects=False,
+            ) as response:
+                if response.status != 200:
+                    raise EEBusAdminV1Error(_BOUNDARY_UNAVAILABLE)
+                payload = json.loads(await _read_bounded(response.content, limit))
+            if not isinstance(payload, dict):
+                raise EEBusAdminV1ProtocolError()
+            if payload.get("errors"):
+                raise _graphql_failure(payload["errors"])
+            return payload.get("data")
         except EEBusAdminV1Error:
+            self._driver = None
             raise
         except Exception:
+            self._driver = None
             raise EEBusAdminV1Error("invalid_response") from None
 
+    async def _find_driver(self) -> tuple[str, str]:
+        """Return the instance's name and node, listed again after any failed request."""
+        if self._driver is None:
+            self._driver = _driver_instance(
+                await self._post(TREE_LIST_QUERY, {}, limit=_MAX_LIST_RESPONSE_BYTES)
+            )
+        return self._driver
+
+    async def _call(self, method: str, encoded: str) -> Any:
+        instance, node = await self._find_driver()
+        key = {
+            "namespace": DRIVER_NAMESPACE,
+            "instance": instance,
+            "node": node,
+            "local": method,
+        }
+        return await self._post(
+            DRIVER_CALL_MUTATION, {"key": key, "input": encoded}, limit=_MAX_CALL_RESPONSE_BYTES
+        )
+
+    async def _request(
+        self, operation: str, arguments: dict[str, Any], *, method: str | None = None
+    ) -> Any:
+        """Call the operation's driver method and return its reply, or raise its code.
+
+        A missing member is refused before the driver is called, so that one
+        failure looks the node up again and repeats the identical input. No
+        other failure is sent again.
+        """
+        method = method or operation
+        encoded = base64.b64encode(json.dumps(arguments).encode()).decode("ascii")
+        try:
+            data = await self._call(method, encoded)
+        except _MissingMemberError:
+            data = await self._call(method, encoded)
+        result = data.get("eebusreg_call") if isinstance(data, dict) else None
+        if not isinstance(result, dict) or not {"native", "error"} <= set(result):
+            raise EEBusAdminV1ProtocolError()
+        reply = _decoded_native(result["native"])
+        if result["error"] is not None:
+            raise EEBusAdminV1Error(_refusal_code(operation, reply, result["error"]))
+        return reply
+
     async def fetch_status(self) -> HAAdminEnvelopeV1:
-        return parse_ha_admin_envelope(await self._request("GET", "/status"), expected_view="status")
+        return parse_ha_admin_envelope(await self._request("status", {}), expected_view="status")
 
     async def fetch_partners(self, view: str) -> HAAdminEnvelopeV1:
         if view not in _VIEWS - {"status"}:
             raise ValueError("invalid view")
-        return parse_ha_admin_envelope(await self._request("GET", "/partners?view=" + view), expected_view=view)
+        return parse_ha_admin_envelope(await self._request("partners", {"view": view}), expected_view=view)
 
     async def fetch_spine_root(self, partner_id: str) -> HAAdminEnvelopeV1:
         if not _is_opaque(partner_id):
             raise ValueError("invalid partner")
         return parse_spine_page_envelope(
-            await self._request("GET", "/partners/" + quote(partner_id, safe="") + "/spine?request=root"),
+            await self._request("spine", {"partner_id": partner_id, "request": "root"}),
             expected_parent_node_id=None,
         )
 
     async def fetch_spine_page(self, partner_id: str, *, request: str | None = None, snapshot_id: str | None = None, parent_node_id: str | None = None, cursor: str | None = None) -> HAAdminEnvelopeV1:
         if not _is_opaque(partner_id) or request not in {"children", "continue"} or not _is_opaque(snapshot_id) or not _is_opaque(parent_node_id) or (request == "children" and cursor is not None) or (request == "continue" and not _is_opaque(cursor)):
             raise ValueError("invalid spine request")
-        query = f"request={request}&snapshot_id={quote(snapshot_id, safe='')}&parent_node_id={quote(parent_node_id, safe='')}"
-        if cursor is not None:
-            query += "&cursor=" + quote(cursor, safe="")
+        arguments = {
+            "partner_id": partner_id,
+            "request": request,
+            "snapshot_id": snapshot_id,
+            "parent_node_id": parent_node_id,
+            **({"cursor": cursor} if cursor is not None else {}),
+        }
         return parse_spine_page_envelope(
-            await self._request("GET", "/partners/" + quote(partner_id, safe="") + "/spine?" + query),
+            await self._request("spine", arguments),
             expected_snapshot_id=snapshot_id,
             expected_parent_node_id=parent_node_id,
         )
 
     @staticmethod
-    def _mutation_body(expected_state_revision: int, idempotency_key: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _precondition(expected_state_revision: int, idempotency_key: str) -> dict[str, Any]:
         if not _is_state_revision(expected_state_revision) or not _is_string(idempotency_key, 128):
             raise ValueError("invalid mutation precondition")
-        return {**(extra or {}), "state_revision": expected_state_revision}
-
-    async def _mutate(self, method: str, suffix: str, *, expected_state_revision: int, idempotency_key: str, extra: dict[str, Any] | None = None, expected_result_extra: str | None = None) -> HAAdminMutationResultV1:
-        body = self._mutation_body(expected_state_revision, idempotency_key, extra)
-        return _parse_mutation(await self._request(method, suffix, body=body, idempotency_key=idempotency_key), expected_extra=expected_result_extra)
+        return {"expected_state_revision": expected_state_revision, "idempotency_key": idempotency_key}
 
     async def open_pairing_window(self, *, duration_seconds: int, expected_state_revision: int, idempotency_key: str) -> HAAdminMutationResultV1:
         if not _is_count(duration_seconds) or duration_seconds == 0:
             raise ValueError("invalid duration")
-        return await self._mutate("POST", "/pairing-window:open", expected_state_revision=expected_state_revision, idempotency_key=idempotency_key, extra={"duration_seconds": duration_seconds})
+        precondition = self._precondition(expected_state_revision, idempotency_key)
+        return _parse_mutation(await self._request("open_pairing_window", {"duration_ns": duration_seconds * 1_000_000_000, **precondition}))
 
     async def close_pairing_window(self, *, expected_state_revision: int, idempotency_key: str) -> HAAdminMutationResultV1:
-        return await self._mutate("POST", "/pairing-window:close", expected_state_revision=expected_state_revision, idempotency_key=idempotency_key)
+        return _parse_mutation(await self._request("close_pairing_window", self._precondition(expected_state_revision, idempotency_key)))
 
     async def select_observation(self, *, observation_id: str, expected_ski: str, expected_state_revision: int, idempotency_key: str) -> HAAdminMutationResultV1:
         if not _is_opaque(observation_id) or not _is_ski(expected_ski):
             raise ValueError("invalid selection")
-        return await self._mutate("POST", "/observations/" + quote(observation_id, safe="") + ":select", expected_state_revision=expected_state_revision, idempotency_key=idempotency_key, extra={"expected_ski": expected_ski}, expected_result_extra="selection_id")
+        precondition = self._precondition(expected_state_revision, idempotency_key)
+        return _parse_mutation(await self._request("select", {"observation_id": observation_id, "ski": expected_ski, **precondition}), expected_extra="selection_id")
 
     async def connect_selection(self, *, selection_id: str, expected_state_revision: int, idempotency_key: str, pin: str | None = None) -> HAAdminMutationResultV1:
         if not _is_opaque(selection_id):
             raise ValueError("invalid selection")
         if pin is not None and (not isinstance(pin, str) or not 8 <= len(pin) <= 16 or any(character not in "0123456789abcdefABCDEF" for character in pin)):
             raise ValueError("invalid pin")
-        extra = {"pin": pin} if pin is not None else None
+        arguments = {"selection_id": selection_id, **self._precondition(expected_state_revision, idempotency_key)}
+        method = "connect"
+        if pin is not None:
+            arguments["pin"] = pin
+            method = "connect_with_pin"
         try:
-            return await self._mutate("POST", "/selections/" + quote(selection_id, safe="") + ":connect", expected_state_revision=expected_state_revision, idempotency_key=idempotency_key, extra=extra, expected_result_extra="action_id")
+            return _parse_mutation(await self._request("connect", arguments, method=method), expected_extra="action_id")
         finally:
-            if extra is not None:
-                extra.clear()
+            arguments.clear()
 
     async def confirm_candidate(self, *, expected_ski: str, expected_state_revision: int, idempotency_key: str) -> HAAdminMutationResultV1:
         if not _is_ski(expected_ski):
             raise ValueError("invalid confirmation")
-        return await self._mutate("POST", "/candidate:confirm", expected_state_revision=expected_state_revision, idempotency_key=idempotency_key, extra={"expected_ski": expected_ski})
+        precondition = self._precondition(expected_state_revision, idempotency_key)
+        return _parse_mutation(await self._request("confirm", {"ski": expected_ski, **precondition}))
 
     async def cancel_candidate(self, *, expected_state_revision: int, idempotency_key: str) -> HAAdminMutationResultV1:
-        return await self._mutate("POST", "/candidate:cancel", expected_state_revision=expected_state_revision, idempotency_key=idempotency_key)
+        """Cancel the current candidate; the driver names it by SKI, so it is read first."""
+        precondition = self._precondition(expected_state_revision, idempotency_key)
+        candidate = await self.fetch_partners("candidate")
+        if not candidate.data["partners"]:
+            raise EEBusAdminV1Error("candidate_expired")
+        ski = ActiveCandidateResponse.from_envelope(candidate).remote_ski
+        return _parse_mutation(await self._request("cancel", {"ski": ski, **precondition}))
 
     async def retry_trusted_partner(self, *, partner_id: str, expected_state_revision: int, idempotency_key: str) -> HAAdminMutationResultV1:
         if not _is_opaque(partner_id):
             raise ValueError("invalid partner")
-        return await self._mutate("POST", "/partners/" + quote(partner_id, safe="") + ":retry", expected_state_revision=expected_state_revision, idempotency_key=idempotency_key)
+        precondition = self._precondition(expected_state_revision, idempotency_key)
+        return _parse_mutation(await self._request("retry_trusted", {"partner_id": partner_id, **precondition}))
 
     async def untrust_partner(self, *, partner_id: str, expected_state_revision: int, idempotency_key: str) -> HAAdminMutationResultV1:
         if not _is_opaque(partner_id):
             raise ValueError("invalid partner")
-        return await self._mutate("DELETE", "/partners/" + quote(partner_id, safe="") + "/trust", expected_state_revision=expected_state_revision, idempotency_key=idempotency_key)
+        precondition = self._precondition(expected_state_revision, idempotency_key)
+        return _parse_mutation(await self._request("untrust", {"partner_id": partner_id, **precondition}))
 
 
 class HAAdminProjectionStore:

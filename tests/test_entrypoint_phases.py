@@ -465,7 +465,7 @@ def test_setup_runs_its_phases_in_order_and_hands_each_result_on(
         "gateway-devices": ((prepared.device_registry, "synthetic-entry", tuple(bench.existing)), {}),
         "coordinators": ((hass, connection.client, interval), {}),
         "admin": ((hass,), {"entry_id": "synthetic-entry", "origin": origin,
-                            "instance_guid": guid or "synthetic-entry",
+                            "graphql_url": url, "instance_guid": guid or "synthetic-entry",
                             "scan_interval": interval, "resources": resources}),
         "inventory-devices": ((prepared.device_registry, "synthetic-entry",
                                result["gateway-devices"], result["coordinators"]), {}),
