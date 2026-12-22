@@ -17,8 +17,11 @@ is in the [Helianthus docs](https://github.com/Project-Helianthus/helianthus-doc
 | Asset detail | `semantic_snapshot` | The facts of the member assets, at most 32 assets in one request. |
 
 All documents of one update must name the same cut and the same catalog digest.
-A document that names another one fails the update, and the previous state
-stays. A resource that appears in a later cut gets its entities at that update,
+The detail of an asset must have the snapshot ID that the listing gives for
+that asset. A document that does not match fails the update: the previous state
+stays, and the entities are unavailable until the next successful update.
+
+A resource that appears in a later cut gets its entities at that update,
 without an option change and without a reload.
 
 The decoders are strict. An unknown member, a wrong type, a duplicate ID or a
@@ -99,8 +102,10 @@ the wire number in the wire unit, without a device class or state class.
 
 An entity shows a value only when the fact has one candidate and no conflict,
 and the candidate is qualified, promoted, valid, fresh and available. Its
-source binding must be current. When the accepted source loses its value, the
-entity becomes unavailable. It does not show the value of another source.
+source binding must be current. A shared entity takes its value only from the
+home asset that the listing gives for its resource. When that source loses its
+value, the entity becomes unavailable. It does not show the value of another
+source. A stale PV or storage M2M reading also makes its entity unavailable.
 
 One invalid reading makes only its own entity unavailable.
 

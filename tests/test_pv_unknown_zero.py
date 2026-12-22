@@ -124,7 +124,7 @@ def test_exact_zero_power_and_energy_are_available_measurements(initial):
         assert entity.extra_state_attributes["freshness"] == "FRESH"
 
 
-def test_partial_update_retains_stale_total_and_stable_entity_identity():
+def test_stale_total_is_unavailable_with_retained_evidence_and_stable_identity():
     consumer = _PVConsumer()
     consumer.update(_pv_payload())
     identities = consumer.identities()
@@ -136,9 +136,10 @@ def test_partial_update_retains_stale_total_and_stable_entity_identity():
     power, energy = consumer.entities[POWER], consumer.entities[ENERGY]
     assert power.native_value == Decimal(0)
     assert power.available is True
-    assert energy.native_value == Decimal("123450")  # 123.45 kWh -> Wh
-    assert energy.available is True
+    assert energy.native_value is None
+    assert energy.available is False
     assert energy.extra_state_attributes["freshness"] == "STALE"
+    assert previous.value == Decimal("123450")  # 123.45 kWh -> Wh
     retained = consumer.coordinator.data.facts[(ENERGY, "scope", "total", "system")]
     assert (retained.value, retained.coefficient, retained.scale, retained.unit,
             retained.quality, retained.origin_ref, retained.freshness_policy) == (

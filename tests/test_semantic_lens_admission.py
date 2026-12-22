@@ -66,3 +66,33 @@ def test_only_the_home_asset_of_a_resource_supplies_its_value():
     client.payload = {"semantic_snapshot": {"assets": [changed, observer]}}
     refresh(coordinator)
     assert not sensor.available and sensor.native_value is None
+
+
+@pytest.mark.parametrize("loss", ["left out of the cut", "snapshot unavailable", "fact missing"])
+def test_another_observer_never_replaces_a_lost_home_reading(loss):
+    """The observer reports the same element throughout; only the home asset changes."""
+    home, observer = record(), record("asset:observer", number="9", resource="resource:meter")
+    client, coordinator, _, entities = setup([home, observer])
+    sensor, = shared(entities)
+    assert sensor.native_value == Decimal("12.5")
+    records, reason = [observer], {"unavailable_reason": "source_unavailable"}
+    if loss == "left out of the cut":
+        client.graph = {"not_included": (("asset:meter", "source_unavailable"),)}
+    elif loss == "snapshot unavailable":
+        reason = {"unavailable_reason": "semantic.read.reason.asset_unknown"}
+        records.insert(0, {"asset_id": "asset:meter", "snapshot": None, "evaluation": None, "projection": None,
+                           "selections": [], **reason})
+    else:
+        reason, empty = {}, deepcopy(home)
+        empty["snapshot"]["facts"] = empty["evaluation"]["facts"] = []
+        empty["projection"]["manifest"]["pack_versions"] = []
+        empty["projection"]["dispositions"] = empty["projection"]["requested"] = []
+        records.insert(0, empty)
+    client.payload = {"semantic_snapshot": {"assets": records}}
+    refresh(coordinator)
+    assert coordinator.last_update_success, coordinator.last_exception
+    assert not sensor.available and sensor.native_value is None
+    assert sensor.extra_state_attributes == reason
+    client.payload, client.graph = {"semantic_snapshot": {"assets": [home, observer]}}, {}
+    refresh(coordinator)
+    assert shared(entities) == [sensor] and sensor.native_value == Decimal("12.5")

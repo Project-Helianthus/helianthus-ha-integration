@@ -342,13 +342,13 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
         return self._device.device_info()
 
     def _observed(self):
-        """Return the asset and fact of this element, preferring the resource's home asset."""
-        found = [(asset, fact) for asset in self.coordinator.data.assets if asset["snapshot"] is not None
-                 for fact in asset["snapshot"]["facts"] if _same_element(fact["key"], self._key)]
-        home = [pair for pair in found if pair[0]["asset_id"] == self._asset_id]
-        if home:
-            return home[0]
-        return found[0] if len(found) == 1 else None
+        """Return the resource's home asset and its fact; no other observer replaces them."""
+        for asset in self.coordinator.data.assets:
+            if asset["asset_id"] == self._asset_id and asset["snapshot"] is not None:
+                for fact in asset["snapshot"]["facts"]:
+                    if _same_element(fact["key"], self._key):
+                        return asset, fact
+        return None
 
     def _reading(self):
         coordinator = self.coordinator

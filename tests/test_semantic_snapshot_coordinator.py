@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import importlib
 import json
 import logging
@@ -306,6 +307,42 @@ def test_documents_of_another_cut_or_catalog_fail_the_update_and_keep_the_state(
         client.changed = False
         await coordinator.async_request_refresh()
         assert coordinator.last_update_success and coordinator.data is not None
+        await coordinator.async_close()
+    asyncio.run(asyncio.wait_for(exercise(), timeout=5))
+
+
+def test_a_detail_that_advanced_after_the_listing_fails_the_update_and_keeps_the_state():
+    """Only the snapshot ID of the second asset differs from the one that the listing names."""
+    from test_semantic_snapshot_client import response
+
+    class Advanced(Client):
+        advanced = False
+
+        async def execute(self, query, variables=None):
+            reply = await super().execute(query, variables)
+            if self.advanced and "semantic_snapshot" in reply:
+                reply = deepcopy(reply)
+                record = reply["semantic_snapshot"]["assets"][1]
+                for member in ("snapshot", "evaluation", "projection"):
+                    record[member]["snapshot_id"] = digest("advanced")
+                for selection in record["selections"]:
+                    selection["snapshot_id"] = digest("advanced")
+            return reply
+
+    async def exercise():
+        client = Advanced(response())
+        coordinator = SemanticSnapshotCoordinator(hass(), client)
+        await coordinator.async_request_refresh()
+        retained = coordinator.data
+        assert coordinator.last_update_success and retained is not None
+        client.advanced = True
+        await coordinator.async_request_refresh()
+        assert not coordinator.last_update_success and coordinator.data is retained
+        assert isinstance(coordinator.last_exception, GraphReadError)
+        assert "different cut" in str(coordinator.last_exception)
+        client.advanced = False
+        await coordinator.async_request_refresh()
+        assert coordinator.last_update_success and coordinator.last_exception is None
         await coordinator.async_close()
     asyncio.run(asyncio.wait_for(exercise(), timeout=5))
 

@@ -1260,13 +1260,13 @@ class HelianthusPVM2MSensor(CoordinatorEntity, SensorEntity):
             and getattr(data, "source_available", False)
             and fact is not None
             and fact.availability == "AVAILABLE"
-            and fact.freshness in {"FRESH", "STALE"}
+            and fact.freshness == "FRESH"
         )
 
     @property
     def native_value(self) -> Any:
         fact = self._fact()
-        if fact is None or fact.availability != "AVAILABLE" or fact.freshness == "EXPIRED":
+        if fact is None or fact.availability != "AVAILABLE" or fact.freshness != "FRESH":
             return None
         if isinstance(fact.value, tuple):
             return ", ".join(fact.value)
@@ -1360,13 +1360,13 @@ class HelianthusStorageM2MSensor(CoordinatorEntity, SensorEntity):
             and getattr(data, "source_available", False)
             and fact is not None
             and fact.availability == "AVAILABLE"
-            and fact.freshness in {"FRESH", "STALE"}
+            and fact.freshness == "FRESH"
         )
 
     @property
     def native_value(self) -> Any:
         fact = self._fact()
-        if fact is None or fact.availability != "AVAILABLE" or fact.freshness == "EXPIRED":
+        if fact is None or fact.availability != "AVAILABLE" or fact.freshness != "FRESH":
             return None
         return fact.value
 

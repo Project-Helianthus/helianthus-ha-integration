@@ -8,7 +8,8 @@
   their inverter or battery pack, and the equipment that contains a device is
   its parent. PV, storage and shared semantic entities have new unique IDs and
   device identifiers; the old registry entries are not migrated. Units shown
-  and statistics classes do not change. The actions
+  and statistics classes do not change. A stale PV or storage reading makes its
+  entity unavailable. The actions
   `helianthus.list_resources`, `helianthus.traverse`, `helianthus.get_lens` and
   `helianthus.get_element_catalog` return the served graph, and the diagnostics
   download contains its newest cut.

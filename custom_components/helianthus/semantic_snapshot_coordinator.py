@@ -117,6 +117,10 @@ class SemanticSnapshotCoordinator:
         for start in range(0, len(members), MAX_ASSET_IDS):
             view = await fetch_semantic_snapshot(self.client, members[start:start + MAX_ASSET_IDS])
             assets.extend(view["assets"])
+        listed = dict(listing.members)
+        for asset in assets:
+            if asset["snapshot"] is not None and asset["snapshot"]["snapshot_id"] != listed[asset["asset_id"]]:
+                raise GraphReadError("semantic read: asset detail comes from a different cut")
         return SemanticRead(listing, composition, catalog, tuple(assets))
 
     def _report_refresh(self) -> None:

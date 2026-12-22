@@ -103,8 +103,9 @@ class Graph:
     @property
     def cut(self) -> dict:
         ids = [record["asset_id"] for record in self.records]
+        snapshots = {record["asset_id"]: (record.get("snapshot") or {}).get("snapshot_id") for record in self.records}
         cut = {"cut_id": digest("cut" + json.dumps(ids)), "completeness": "partial" if self.not_included else "complete",
-               "members": [{"asset_id": asset_id, "snapshot_id": "snapshot:" + asset_id} for asset_id in ids]}
+               "members": [{"asset_id": asset_id, "snapshot_id": snapshots[asset_id] or "snapshot:" + asset_id} for asset_id in ids]}
         if self.not_included:
             cut["not_included"] = [{"asset_id": a, "reason": r} for a, r in self.not_included]
         return cut

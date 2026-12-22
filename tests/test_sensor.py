@@ -832,7 +832,7 @@ def test_pv_m2m_energy_sensor_retains_exact_integer_and_total_increasing_metadat
     assert entity._attr_state_class == "total_increasing"
 
 
-def test_pv_m2m_stale_remains_available_data_and_expired_has_no_value() -> None:
+def test_pv_m2m_stale_and_expired_readings_are_unavailable() -> None:
     stale = _pv_entity(
         fact_id="pv.ac.power.active",
         value=Decimal("7310"),
@@ -846,8 +846,8 @@ def test_pv_m2m_stale_remains_available_data_and_expired_has_no_value() -> None:
         freshness="EXPIRED",
         availability="UNAVAILABLE",
     )
-    assert stale.native_value == Decimal("7310")
-    assert stale.available is True
+    assert stale.native_value is None
+    assert stale.available is False
     assert stale.extra_state_attributes["freshness"] == "STALE"
     assert expired.native_value is None
     assert expired.available is False
@@ -911,7 +911,7 @@ def test_evse_allocated_current_name_identifies_its_connector_dimension() -> Non
     assert connector_a._attr_unique_id != connector_b._attr_unique_id
 
 
-def _storage_entity(*, fact_id: str, value: Decimal | str, unit: str):
+def _storage_entity(*, fact_id: str, value: Decimal | str, unit: str, freshness: str = "FRESH"):
     from custom_components.helianthus import storage_m2m
     from custom_components.helianthus.asset_device import storage_device
 
@@ -929,7 +929,7 @@ def _storage_entity(*, fact_id: str, value: Decimal | str, unit: str):
         unit=unit,
         quality="GOOD",
         availability="AVAILABLE",
-        freshness="FRESH",
+        freshness=freshness,
         freshness_policy="policy:gateway-storage-native-receipt",
         origin_ref="origin:storage-test",
     )
@@ -969,6 +969,14 @@ def test_storage_sensor_metadata_preserves_measurement_and_counter_boundaries(
     assert entity._attr_native_unit_of_measurement == native_unit
     assert getattr(entity, "_attr_device_class", None) == device_class
     assert getattr(entity, "_attr_state_class", None) == state_class
+
+
+@pytest.mark.parametrize("freshness, value", [("FRESH", Decimal("75")), ("STALE", None), ("EXPIRED", None)])
+def test_only_a_fresh_storage_reading_is_available(freshness, value) -> None:
+    entity = _storage_entity(fact_id="storage.state.soc", value=Decimal("75"), unit="%", freshness=freshness)
+    assert entity.native_value == value
+    assert entity.available is (value is not None)
+    assert entity.extra_state_attributes["freshness"] == freshness
 
 
 def test_static_sensor_descriptor_inventory_and_order_are_stable() -> None:

@@ -146,8 +146,8 @@ A later owner must decide and test:
 - How to take a complete, consistent per-entry descriptor/entity/device snapshot
   and reattach the existing registry/recorder identity while preserving every
   user setting. The generic shared entity is not a drop-in replacement.
-- How to retain legacy metadata/statistics and review value/age continuity,
-  especially legacy stale grace versus shared fresh-only admission. Transformed
+- How to retain legacy metadata/statistics and review value/age continuity.
+  Both paths admit only fresh readings. Transformed
   rows need their own reviewed public equivalence and presentation policies.
 - Which durable HA persistence primitive records intent and ownership generation
   before activation, how callbacks/listeners are fenced and drained, and how
