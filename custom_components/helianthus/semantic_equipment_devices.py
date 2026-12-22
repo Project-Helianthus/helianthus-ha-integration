@@ -11,21 +11,22 @@ from .graph_read import FactIdentity, GraphReadError, LensResult, Relation, Reso
 from .resource_identity import resource_device_identifier
 
 
-def _containment(relations: Sequence[Relation]) -> dict[str, list[str]]:
-    parents: dict[str, list[str]] = defaultdict(list)
+def _containment(relations: Sequence[Relation]) -> dict[str, set[str]]:
+    """Return the distinct parents of each child; agreeing observations name one."""
+    parents: dict[str, set[str]] = defaultdict(set)
     for edge in relations:
         if (edge.in_plane is not True or edge.state != "qualified"
                 or edge.coherence != "coherent" or edge.core_type != "contains"):
             continue
         if edge.orientation == "as_core":
-            parents[edge.to_resource].append(edge.from_resource)
+            parents[edge.to_resource].add(edge.from_resource)
         elif edge.orientation == "inverse":
-            parents[edge.from_resource].append(edge.to_resource)
+            parents[edge.from_resource].add(edge.to_resource)
     return parents
 
 
 def _present_parent(
-    child: Resource, resources: dict[str, Resource], parents: dict[str, list[str]],
+    child: Resource, resources: dict[str, Resource], parents: dict[str, set[str]],
 ) -> Resource | None:
     options = parents.get(child.resource_id, ())
     if len(options) != 1:
@@ -37,7 +38,7 @@ def _present_parent(
 
 
 def _owning_equipment(
-    subject: Resource, resources: dict[str, Resource], parents: dict[str, list[str]],
+    subject: Resource, resources: dict[str, Resource], parents: dict[str, set[str]],
 ) -> Resource:
     current = subject
     visited: set[str] = set()
@@ -51,7 +52,7 @@ def _owning_equipment(
 
 
 def _device(
-    entry_id: str, owner: Resource, resources: dict[str, Resource], parents: dict[str, list[str]],
+    entry_id: str, owner: Resource, resources: dict[str, Resource], parents: dict[str, set[str]],
 ) -> AssetDevice:
     parent = _present_parent(owner, resources, parents)
     via_device = None

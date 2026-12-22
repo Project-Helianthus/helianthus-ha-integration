@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Shared semantic sensors follow the served graph after discovery. A changed
+  catalog declaration updates the bounds, unit, symbols and state class of the
+  existing sensors. A component that moves to other equipment takes its entity
+  to that device, and a function resource takes a new or changed parent. A
+  parent that a complete cut no longer shows is removed from the device
+  registry. Containment observations that name the same parent count as one
+  parent. Unique IDs do not change.
+
 - The integration finds every resource that the gateway promotes and creates
   its device and sensors without an option. The Semantic Asset IDs option and
   its preview are removed. PV and storage entities belong to the device of

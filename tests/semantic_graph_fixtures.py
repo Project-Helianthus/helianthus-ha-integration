@@ -137,13 +137,16 @@ class Graph:
     """The four graph documents of one cut over the given snapshot records.
 
     ``lens_facts`` changes the facts of the fact lens before they are served.
+    ``owners`` places a resource as a component of the named equipment, and
+    ``functions`` places the named resources as functions.
     """
 
     def __init__(self, records: list[dict], *, not_included=(), field_metadata=None, entries=(), parents=None,
-                 lenses=ALL_LENSES, lens_facts=lambda facts: facts):
+                 lenses=ALL_LENSES, lens_facts=lambda facts: facts, owners=None, functions=()):
         self.records, self.not_included = records, not_included
         self.field_metadata, self.entries, self.parents = field_metadata, entries, parents or {}
         self.lenses, self.lens_facts = lenses, lens_facts
+        self.owners, self.functions = owners or {}, functions
 
     @property
     def catalog(self) -> str:
@@ -181,13 +184,15 @@ class Graph:
                                       "asset_id": asset_id, "depth": 0}
 
         for text, (kind, asset_id) in _subjects(self.records).items():
-            if kind in COMPONENTS.values():
-                parent = equipment_of(asset_id)
+            if kind in COMPONENTS.values() or text in self.owners:
+                parent = self.owners.get(text) or equipment_of(asset_id)
                 place(parent, "resource.equipment", asset_id, "equipment")
                 place(text, kind, asset_id, "component", parent)
                 relations.append(_contains(asset_id, parent, text))
             elif kind in EQUIPMENT:
                 place(text, kind, asset_id, "equipment")
+            elif text in self.functions:
+                place(text, kind, asset_id, "function")
         for child, (parent, kind, asset_id) in self.parents.items():
             place(parent, kind, asset_id, "equipment")
             relations.append(_contains(asset_id, parent, child))

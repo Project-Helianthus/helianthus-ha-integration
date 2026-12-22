@@ -114,6 +114,36 @@ def test_only_current_unambiguous_equipment_parents_are_presented():
         assert "via_device" not in device.device_info()
 
 
+@pytest.mark.parametrize("second", [
+    {},
+    {"asset_id": "asset:member"},
+    {"definition": containment("storage.relation.battery_bank_pack").definition},
+    {"from_resource": PACK, "to_resource": BATTERY, "orientation": "inverse"},
+], ids=["repeated", "another asset", "another relation", "inverse"])
+def test_agreeing_containment_observations_name_one_parent(second):
+    edge = containment()
+    observations = (edge, replace(edge, **second))
+    battery = ("helianthus", "resource|entry-1|resource%3Abattery")
+    device, _ = bind(pack_resources(), observations)
+    assert device.via_device == battery
+    listed = equipment_devices(ENTRY, composition(pack_resources(), observations))
+    assert [item.via_device for item in listed] == [None, battery]
+    # A third observation that names another parent is still ambiguous.
+    other = endpoint("resource:other", "resource.battery")
+    device, _ = bind((*pack_resources(), other), (*observations, replace(edge, from_resource="resource:other")))
+    assert device.via_device is None
+
+
+def test_a_component_observed_by_two_assets_keeps_its_equipment():
+    cell = "resource:cell"
+    resources = (*pack_resources(), endpoint(cell, "resource.battery_cell", "component", PACK))
+    edge = containment("storage.relation.pack_cell", PACK, cell)
+    device, component = bind(resources, (containment(), edge, replace(edge, asset_id="asset:member")), cell,
+                             "resource.battery_cell", "storage.temperature.cell", "storage.dimension.cell")
+    assert component == cell
+    assert device.identifier == ("helianthus", "resource|entry-1|resource%3Apack")
+
+
 def test_components_flatten_to_equipment_and_name_their_component():
     cells = ("resource:cell-a", "resource:cell-b")
     module = "resource:module"
