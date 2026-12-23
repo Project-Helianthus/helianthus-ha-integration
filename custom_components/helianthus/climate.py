@@ -20,9 +20,12 @@ from .entity_updates import async_write_entity_state_if_enabled
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
 from .semantic_tokens import normalize_allowed_mode_tokens, normalize_preset_token
 from .semantic_freshness import semantic_target_available, semantic_target_is_stale
-from .semantic_operations import ZONE_TEMPERATURE, async_send_setting
+from .semantic_operations import (
+    ZONE_HOLD_SETTING, ZONE_MODE_SETTING, ZONE_TEMPERATURE, async_send_setting, duration_value, temperature_value,
+)
 from .thermal_lens_entities import (
-    ROOM_HUMIDITY, ROOM_TEMPERATURE, LensJoinedEntity, ResourceLens, zone_record,
+    HOLD_DURATION, HOLD_SETPOINT, HOLD_STATE, ROOM_HUMIDITY, ROOM_TEMPERATURE, ZONE_MODE, LensJoinedEntity,
+    ResourceLens, zone_record,
 )
 from .zone_parent import (
     normalize_radio_slot_candidate as _normalize_radio_slot_candidate,
@@ -69,6 +72,9 @@ OPERATING_MODE_MAP = {
 }
 
 ALLOWED_ZONE_PRESETS = ["schedule", "manual", "quickveto", "away"]
+# The zone modes that the graph's operation has a word for. Every other mode is
+# written by the driver method.
+_GRAPH_ZONE_MODES = {HVACMode.OFF: "off", HVACMode.AUTO: "auto"}
 
 _ZONE_WRITABLE_REGISTERS: dict[int, str] = {
     _ZONE_MODE_ADDR: "configuration.heating.operation_mode",
@@ -190,7 +196,7 @@ async def async_setup_entry(
 class HelianthusZoneClimate(LensJoinedEntity, CoordinatorEntity, ClimateEntity):
     """Zone climate entity."""
 
-    _lens_elements = (ROOM_TEMPERATURE,)
+    _lens_elements = (ROOM_TEMPERATURE, ZONE_MODE)
 
     _attr_has_entity_name = True
     _attr_temperature_unit = UnitOfTemperature.CELSIUS
@@ -365,7 +371,9 @@ class HelianthusZoneClimate(LensJoinedEntity, CoordinatorEntity, ClimateEntity):
 
     @property
     def hvac_mode(self) -> HVACMode | None:
-        mode = str(self._zone_config().get("operating_mode") or "").strip().lower()
+        native = str(self._zone_config().get("operating_mode") or "").strip().lower()
+        # A graph mode that the thermostat cannot name leaves the driver mode.
+        mode = self._lens.value(ZONE_MODE, native, lambda token: token if token in OPERATING_MODE_MAP else native)
         if not mode:
             return None
         return OPERATING_MODE_MAP.get(mode, HVACMode.AUTO)
@@ -383,7 +391,24 @@ class HelianthusZoneClimate(LensJoinedEntity, CoordinatorEntity, ClimateEntity):
 
     @property
     def preset_mode(self) -> str | None:
+        native = self._native_preset()
+        # "" without a graph fact, None for a fact that is not admitted.
+        veto = self._lens.value(HOLD_STATE, "", str)
+        if veto == "on":
+            return "quickveto"
+        if veto == "" or native != "quickveto":
+            return native
+        if veto is None:
+            return None
+        return "manual" if self.hvac_mode == HVACMode.HEAT else "schedule"
+
+    def _native_preset(self) -> str | None:
         return normalize_preset_token(self._zone_config().get("preset"))
+
+    def _quick_veto_runs(self) -> bool:
+        """Return whether a write goes to the quick veto; the driver decides where the graph cannot."""
+        veto = self._lens.value(HOLD_STATE, None, str)
+        return self._native_preset() == "quickveto" if veto is None else veto == "on"
 
     @property
     def preset_modes(self) -> list[str]:
@@ -450,6 +475,15 @@ class HelianthusZoneClimate(LensJoinedEntity, CoordinatorEntity, ClimateEntity):
             if value is not None:
                 attrs[field] = value
 
+        for field, element, present in (
+            ("quick_veto", HOLD_STATE, lambda token: token == "on"),
+            ("quick_veto_setpoint_c", HOLD_SETPOINT, float),
+            ("quick_veto_duration_h", HOLD_DURATION, lambda seconds: float(seconds) / 3600),
+        ):
+            value = self._lens.value(element, attrs.pop(field, None), present)
+            if value is not None:
+                attrs[field] = value
+
         selected = self._selected_radio_candidate()
         if selected is not None:
             slot = (
@@ -471,14 +505,16 @@ class HelianthusZoneClimate(LensJoinedEntity, CoordinatorEntity, ClimateEntity):
         if temperature is None:
             raise HomeAssistantError("temperature is required")
         payload = list(struct.pack("<f", float(temperature)))
-        if self.preset_mode == "quickveto":
-            await self._write_ext_register(_ZONE_QUICK_VETO_TEMP_ADDR, payload)
-        else:
-            self._assert_zone_writable()
-            if not await async_send_setting(
-                self._runtime, zone_record(self._zone_id), ZONE_TEMPERATURE, float(temperature)
-            ):
-                await self._write_ext_register(_ZONE_TARGET_TEMP_DESIRED_ADDR, payload)
+        veto = self._quick_veto_runs()
+        self._assert_zone_writable()
+        if veto:
+            if not await self._send_hold("on", {HOLD_SETPOINT: temperature_value(float(temperature))}):
+                await self._write_ext_register(_ZONE_QUICK_VETO_TEMP_ADDR, payload)
+                await self._lens.async_refresh()
+        elif not await async_send_setting(
+            self._runtime, zone_record(self._zone_id), ZONE_TEMPERATURE, float(temperature)
+        ):
+            await self._write_ext_register(_ZONE_TARGET_TEMP_DESIRED_ADDR, payload)
         await self.coordinator.async_request_refresh()
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
@@ -492,7 +528,7 @@ class HelianthusZoneClimate(LensJoinedEntity, CoordinatorEntity, ClimateEntity):
         mode_value = mode_map.get(hvac_mode)
         if mode_value is None:
             raise HomeAssistantError(f"Unsupported HVAC mode: {hvac_mode}")
-        await self._write_ext_register(_ZONE_MODE_ADDR, [mode_value, 0x00])
+        await self._set_zone_mode(mode_value, _GRAPH_ZONE_MODES.get(hvac_mode))
         await self.coordinator.async_request_refresh()
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
@@ -500,11 +536,9 @@ class HelianthusZoneClimate(LensJoinedEntity, CoordinatorEntity, ClimateEntity):
         if token not in ALLOWED_ZONE_PRESETS:
             raise HomeAssistantError(f"Unsupported preset mode: {preset_mode}")
         if token == "schedule":
-            await self._cancel_away()
-            await self._write_ext_register(_ZONE_MODE_ADDR, [1, 0x00])
+            await self._select_mode_preset(1, _GRAPH_ZONE_MODES[HVACMode.AUTO])
         elif token == "manual":
-            await self._cancel_away()
-            await self._write_ext_register(_ZONE_MODE_ADDR, [2, 0x00])
+            await self._select_mode_preset(2, None)
         elif token == "quickveto":
             await self._activate_quick_veto()
         elif token == "away":
@@ -512,6 +546,31 @@ class HelianthusZoneClimate(LensJoinedEntity, CoordinatorEntity, ClimateEntity):
         else:
             raise HomeAssistantError(f"Unsupported preset mode: {preset_mode}")
         await self.coordinator.async_request_refresh()
+
+    async def _select_mode_preset(self, mode_value: int, graph_mode: str | None) -> None:
+        """Set the zone mode of a preset, then end a running quick veto.
+
+        The end of a quick veto has no driver method of its own, so it comes
+        last: no driver method can follow its operation.
+        """
+        veto = self._quick_veto_runs()
+        await self._cancel_away()
+        await self._set_zone_mode(mode_value, graph_mode)
+        if veto:
+            self._assert_zone_writable()
+            await self._send_hold("off")
+
+    async def _set_zone_mode(self, mode_value: int, graph_mode: str | None) -> None:
+        if graph_mode is not None:
+            self._assert_zone_writable()
+            if await async_send_setting(self._runtime, zone_record(self._zone_id), ZONE_MODE_SETTING, graph_mode):
+                return
+        await self._write_ext_register(_ZONE_MODE_ADDR, [mode_value, 0x00])
+        await self._lens.async_refresh()
+
+    async def _send_hold(self, state: str, parameters: dict[str, Any] | None = None) -> bool:
+        return await async_send_setting(
+            self._runtime, zone_record(self._zone_id), ZONE_HOLD_SETTING, state, parameters)
 
     async def _activate_quick_veto(self) -> None:
         """Activate quick veto with the current target temperature and default duration."""
@@ -523,10 +582,18 @@ class HelianthusZoneClimate(LensJoinedEntity, CoordinatorEntity, ClimateEntity):
             temp = 20.0
         temp = max(5.0, min(30.0, float(temp)))
         duration = _QUICK_VETO_DEFAULT_DURATION_H
+        parameters = {HOLD_SETPOINT: temperature_value(temp)}
+        # Only a zone whose quick veto has a duration reports one; others refuse it.
+        if self._lens.has(HOLD_DURATION):
+            parameters[HOLD_DURATION] = duration_value(duration)
+        self._assert_zone_writable()
+        if await self._send_hold("on", parameters):
+            return
         temp_payload = list(struct.pack("<f", temp))
         duration_payload = list(struct.pack("<f", duration))
         await self._write_ext_register(_ZONE_QUICK_VETO_TEMP_ADDR, temp_payload)
         await self._write_ext_register(_ZONE_QUICK_VETO_DURATION_ADDR, duration_payload)
+        await self._lens.async_refresh()
 
     async def _activate_away(self) -> None:
         """Activate away/holiday mode with start=today, end=today+N days.
@@ -560,7 +627,7 @@ class HelianthusZoneClimate(LensJoinedEntity, CoordinatorEntity, ClimateEntity):
         has_holiday_dates = bool(
             config.get("zone_holiday_start_date") or config.get("zone_holiday_end_date")
         )
-        if self.preset_mode != "away" and not has_holiday_dates:
+        if self._native_preset() != "away" and not has_holiday_dates:
             return
         await self._write_ext_register(_ZONE_HOLIDAY_START_DATE_ADDR, list(_HOLIDAY_SENTINEL_DATE))
         await self._write_ext_register(_ZONE_HOLIDAY_END_DATE_ADDR, list(_HOLIDAY_SENTINEL_DATE))

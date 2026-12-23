@@ -68,6 +68,11 @@ OUTDOOR_TEMPERATURE = "thermal.measurement.outdoor_air_temperature"
 SYSTEM_FLOW_TEMPERATURE = "thermal.measurement.system_flow_temperature"
 DHW_TEMPERATURE = "thermal.measurement.dhw_temperature"
 DHW_MODE = "thermal.mode.dhw"
+DHW_SETPOINT = "thermal.setpoint.dhw_temperature_setpoint"
+ZONE_MODE = "thermal.mode.zone"
+HOLD_STATE = "thermal.hold.state"
+HOLD_SETPOINT = "thermal.hold.setpoint"
+HOLD_DURATION = "thermal.hold.duration"
 MAINTENANCE = "thermal.status.maintenance"
 DHW_OVERRUN = "thermal.overrun.one_time_dhw"
 HEATING_FLOW_MAXIMUM = "thermal.limit.heat_generator_heating_flow_temperature_maximum"
@@ -82,25 +87,33 @@ _DIMENSIONS = {
     SYSTEM_FLOW_TEMPERATURE: "thermal.dimension.system",
     DHW_TEMPERATURE: "thermal.dimension.dhw",
     DHW_MODE: "thermal.dimension.dhw",
+    DHW_SETPOINT: "thermal.dimension.dhw",
+    ZONE_MODE: "thermal.dimension.zone",
+    HOLD_STATE: "thermal.dimension.zone",
+    HOLD_SETPOINT: "thermal.dimension.zone",
+    HOLD_DURATION: "thermal.dimension.zone",
     MAINTENANCE: "thermal.dimension.system",
     DHW_OVERRUN: "thermal.dimension.system",
     HEATING_FLOW_MAXIMUM: "thermal.dimension.heat_generator",
     DHW_FLOW_MAXIMUM: "thermal.dimension.heat_generator",
 }
 # Element -> view root whose existing entities already show the quantity. The
-# valve, the setpoints and the zone mode keep their driver value.
+# valve and the zone setpoint keep their driver value.
 _SHOWN = {
     ROOM_TEMPERATURE: "zones",
     ROOM_HUMIDITY: "zones",
     "thermal.setpoint.temperature_setpoint": "zones",
-    "thermal.mode.zone": "zones",
+    ZONE_MODE: "zones",
+    HOLD_STATE: "zones",
+    HOLD_SETPOINT: "zones",
+    HOLD_DURATION: "zones",
     "thermal.measurement.valve_position": "zones",
     CIRCUIT_FLOW_TEMPERATURE: "circuits",
     OUTDOOR_TEMPERATURE: "system",
     SYSTEM_FLOW_TEMPERATURE: "system",
     MAINTENANCE: "system",
     DHW_TEMPERATURE: "dhw",
-    "thermal.setpoint.dhw_temperature_setpoint": "dhw",
+    DHW_SETPOINT: "dhw",
     DHW_MODE: "dhw",
     "thermal.mode.dhw_supported": "dhw",
     DHW_OVERRUN: "dhw",
@@ -233,6 +246,16 @@ class ResourceLens:
         """Return false only for a fact that exists and is not admitted."""
         found, reading = self._reading(element_id)
         return not found or reading is not None
+
+    def has(self, element_id: str) -> bool:
+        """Return whether the resource has the fact, admitted or not."""
+        return self._reading(element_id)[0]
+
+    async def async_refresh(self) -> None:
+        """Read the graph again after a driver write of a value that the entity shows from it."""
+        coordinator = None if self._runtime is None else self._runtime.semantic_snapshot_coordinator
+        if coordinator is not None:
+            await coordinator.async_request_refresh()
 
 
 def _admitted(
