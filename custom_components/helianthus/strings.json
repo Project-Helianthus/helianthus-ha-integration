@@ -699,6 +699,30 @@
       }
     },
     "number": {
+      "pv_operation_set_active_power_limit": {
+        "name": "Active power limit"
+      },
+      "pv_operation_set_export_limit": {
+        "name": "Export power limit"
+      },
+      "storage_operation_set_charge_limit": {
+        "name": "Charge power limit {component}"
+      },
+      "storage_operation_set_discharge_limit": {
+        "name": "Discharge power limit {component}"
+      },
+      "evse_operation_set_allocated_current": {
+        "name": "Allocated current limit {component}"
+      },
+      "evse_operation_set_allocated_current_with_expiry": {
+        "name": "Allocated current limit with expiry {component}"
+      },
+      "energy_operation_set_consumption_limit": {
+        "name": "Consumption power limit {component}"
+      },
+      "energy_operation_set_production_limit": {
+        "name": "Production power limit {component}"
+      },
       "circuit_heating_curve_factor": {
         "name": "Heating Curve"
       },
@@ -749,11 +773,26 @@
       }
     },
     "select": {
+      "storage_operation_set_control_mode": {
+        "name": "Control mode {component}"
+      },
+      "thermal_dhw_operation_start_one_time_overrun": {
+        "name": "Start one-time hot water overrun"
+      },
+      "thermal_dhw_operation_stop_one_time_overrun": {
+        "name": "Stop one-time hot water overrun"
+      },
       "room_temperature_control": {
         "name": "Room Temperature Control"
       }
     },
     "switch": {
+      "pv_operation_set_active_power_limit": {
+        "name": "Active power limit enabled"
+      },
+      "evse_operation_set_allocated_current": {
+        "name": "Allocated current limit enabled {component}"
+      },
       "cooling_enabled": {
         "name": "Cooling Enabled"
       },

@@ -28,6 +28,7 @@ from .device_ids import circuit_display_name, circuit_identifier, cylinder_ident
 from .entity_updates import async_write_entity_state_if_enabled
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
 from .semantic_operations import HEATING_FLOW_MAXIMUM_SETTING, async_send_setting
+from .semantic_setting_entities import SettingControl, setup_semantic_settings
 from .thermal_lens_entities import (
     BOILER_RECORD, DHW_FLOW_MAXIMUM, HEATING_FLOW_MAXIMUM, LensJoinedEntity, ResourceLens,
 )
@@ -60,6 +61,19 @@ mutation SetBoilerConfig($key: member_key_input!, $input: String) {
 """
 
 _FM5_MODE_INTERPRETED = "INTERPRETED"
+
+# Names of the settings of shared devices, by operation; another operation takes
+# the name of its argument.
+_SEMANTIC_SETTING_NUMBER_FIELDS = (
+    ("pv_operation_set_active_power_limit", "Active power limit"),
+    ("pv_operation_set_export_limit", "Export power limit"),
+    ("storage_operation_set_charge_limit", "Charge power limit {component}"),
+    ("storage_operation_set_discharge_limit", "Discharge power limit {component}"),
+    ("evse_operation_set_allocated_current", "Allocated current limit {component}"),
+    ("evse_operation_set_allocated_current_with_expiry", "Allocated current limit with expiry {component}"),
+    ("energy_operation_set_consumption_limit", "Consumption power limit {component}"),
+    ("energy_operation_set_production_limit", "Production power limit {component}"),
+)
 
 
 @dataclass(frozen=True)
@@ -387,6 +401,7 @@ async def async_setup_entry(
             )
 
     async_add_entities(entities)
+    setup_semantic_settings(hass, data, entry.entry_id, "number", HelianthusSettingNumber, async_add_entities)
     if entities and hasattr(status_coordinator, "async_add_listener"):
         def _handle_admission_update() -> None:
             for entity in entities:
@@ -821,3 +836,35 @@ class HelianthusCylinderConfigNumber(CoordinatorEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         raise HomeAssistantError("Helianthus cylinder config numbers are read-only in this profile")
+
+
+class HelianthusSettingNumber(SettingControl, NumberEntity):
+    """One quantity setting of a shared device, with the limits of the device."""
+
+    _attr_mode = NumberMode.BOX
+
+    def __init__(self, discovery, setting, device, component) -> None:
+        super().__init__(discovery, setting, device, component, dict(_SEMANTIC_SETTING_NUMBER_FIELDS))
+        presentation = self.presentation()[0]
+        self._attr_native_unit_of_measurement = presentation.display_unit
+        self._attr_device_class = presentation.device_class
+
+    @property
+    def native_min_value(self) -> float:
+        return self.limits()[0]
+
+    @property
+    def native_max_value(self) -> float:
+        return self.limits()[1]
+
+    @property
+    def native_step(self) -> float | None:
+        return self.step()
+
+    @property
+    def native_value(self) -> float | None:
+        value = self.reported()
+        return None if value is None else float(value)
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self.async_send(self.wire_quantity(value))

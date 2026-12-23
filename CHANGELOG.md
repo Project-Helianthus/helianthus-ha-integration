@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Batteries, inverters, chargers and other shared devices get a number, select
+  or switch for each operation that their resource has the capability for. The
+  control shows the value that the device reports, takes its limits from the
+  driver and the element catalog, and sends one semantic operation for each
+  change. A limit that the catalog can release also gets a switch. Existing
+  entities and unique IDs do not change.
+
 - Heating devices follow the installation hierarchy of the served graph.
   Existing zone, circuit, hot-water, regulator and boiler devices keep their
   identifiers and gain the identifier of their resource. Room temperature and

@@ -1,7 +1,8 @@
-"""Heating settings that Home Assistant sends as one shared semantic operation.
+"""Settings that Home Assistant sends as one shared semantic operation.
 
-The operation or the driver method is chosen from a snapshot that is read just
-before the request. After a request was sent, the driver method is never used.
+A request takes its revisions from a snapshot that is read just before it. A
+heating entity chooses the operation or the driver method from that snapshot.
+After a request was sent, the driver method is never used.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from .unit_conversion import UnitConversion, to_wire
 
 if TYPE_CHECKING:
     from .entry_runtime import HelianthusRuntime
-    from .semantic_snapshot_coordinator import SemanticRead
+    from .semantic_snapshot_coordinator import SemanticRead, SemanticSnapshotCoordinator
     from .thermal_lens_entities import NativeRecord
 
 _LOGGER = logging.getLogger(__name__)
@@ -44,34 +45,47 @@ mutation SemanticOperation($input: semantic_operation_input!) {
 
 
 @dataclass(frozen=True)
-class HeatingSetting:
+class OperationSetting:
     """One setting: the capability a resource needs, its operation and the argument."""
 
     capability: str
     operation: str
     argument: str
+    pack: str = _THERMAL_PACK
 
 
-ZONE_TEMPERATURE = HeatingSetting(
+ZONE_TEMPERATURE = OperationSetting(
     "thermal.capability.set_temperature", "thermal.operation.set_temperature",
     "thermal.setpoint.temperature_setpoint")
-DHW_MODE_SETTING = HeatingSetting(
+DHW_MODE_SETTING = OperationSetting(
     "thermal.capability.set_dhw_mode", "thermal.operation.set_dhw_mode", "thermal.mode.dhw")
-HEATING_FLOW_MAXIMUM_SETTING = HeatingSetting(
+HEATING_FLOW_MAXIMUM_SETTING = OperationSetting(
     "thermal.capability.set_heat_generator_heating_flow_temperature_maximum",
     "thermal.operation.set_heat_generator_heating_flow_temperature_maximum",
     "thermal.limit.heat_generator_heating_flow_temperature_maximum")
 
 
-def _wire_value(setting: HeatingSetting, value: float | str) -> dict[str, Any]:
+def symbol_value(namespace: str, token: str) -> dict[str, Any]:
+    """Return the wire value of one symbol of a field."""
+    return {"kind": "symbol", "symbol": {"namespace": namespace, "token": token, "known": True}}
+
+
+def quantity_value(number: Decimal, unit: str) -> dict[str, Any]:
+    """Return the wire value of an exact quantity in its wire unit."""
+    sign, digits, exponent = number.as_tuple()
+    text = "".join(map(str, digits))
+    coefficient = text.rstrip("0") or "0"
+    exponent = 0 if coefficient == "0" else exponent + len(text) - len(coefficient)
+    return {"kind": "quantity", "quantity": {
+        "number": {"coefficient": ("-" if sign and coefficient != "0" else "") + coefficient,
+                   "exponent10": exponent}, "unit": unit}}
+
+
+def _wire_value(setting: OperationSetting, value: float | str) -> dict[str, Any]:
     """Return a mode as a symbol of its field, and degrees Celsius as an exact kelvin quantity."""
     if isinstance(value, str):
-        return {"kind": "symbol", "symbol": {"namespace": setting.argument, "token": value, "known": True}}
-    kelvin = to_wire(Decimal(str(value)), UnitConversion.KELVIN_POINT_TO_CELSIUS).normalize()
-    sign, digits, exponent = kelvin.as_tuple()
-    coefficient = ("-" if sign else "") + "".join(map(str, digits))
-    return {"kind": "quantity", "quantity": {
-        "number": {"coefficient": coefficient, "exponent10": exponent}, "unit": "unit.kelvin"}}
+        return symbol_value(setting.argument, value)
+    return quantity_value(to_wire(Decimal(str(value)), UnitConversion.KELVIN_POINT_TO_CELSIUS), "unit.kelvin")
 
 
 def _joined_asset(read: SemanticRead | None, record: NativeRecord) -> tuple[str, str] | None:
@@ -93,21 +107,21 @@ async def _read_snapshot(client: Any, asset_id: str) -> Mapping[str, Any]:
 
 
 def _capability(
-    read: SemanticRead, snapshot: Mapping[str, Any], resource_id: str, setting: HeatingSetting,
+    read: SemanticRead, snapshot: Mapping[str, Any], resource_id: str, setting: OperationSetting,
 ) -> Mapping[str, Any] | None:
     """Return the capability of the resource for one setting, joined by the resource of its service."""
     services = {service["instance_id"] for lens in read.lenses.values() for service in lens.services
                 if service["resource"] == resource_id}
     found = [item for item in snapshot["capabilities"]
              if item["service_instance"] in services and item["definition"]["id"] == setting.capability
-             and item["definition"]["pack"]["id"] == _THERMAL_PACK]
+             and item["definition"]["pack"]["id"] == setting.pack]
     if len(found) > 1:
         raise HomeAssistantError("Helianthus write not sent: the resource has more than one such capability")
     return found[0] if found else None
 
 
 def _request(
-    snapshot: Mapping[str, Any], capability: Mapping[str, Any], setting: HeatingSetting, value: float | str,
+    snapshot: Mapping[str, Any], capability: Mapping[str, Any], setting: OperationSetting, value: Mapping[str, Any],
 ) -> dict[str, Any]:
     definition = capability["definition"]
     return {
@@ -115,7 +129,7 @@ def _request(
         "binding_id": capability["binding_id"],
         "capability_instance_id": capability["instance_id"],
         "operation": {"pack": dict(definition["pack"]), "id": setting.operation, "version": definition["version"]},
-        "arguments": [{"id": setting.argument, "value": _wire_value(setting, value)}],
+        "arguments": [{"id": setting.argument, "value": dict(value)}],
         "expected_semantic_revision": snapshot["revisions"]["semantic"],
         "expected_capability_revision": snapshot["revisions"]["capabilities"],
         "expected_capability_instance_revision": capability["revision"],
@@ -163,23 +177,18 @@ def _report(result: Mapping[str, Any]) -> None:
     raise HomeAssistantError(f"Helianthus write result is unknown ({status}, {reason}); nothing more was sent")
 
 
-async def async_send_setting(
-    runtime: HelianthusRuntime | None, record: NativeRecord, setting: HeatingSetting, value: float | str,
+async def async_send_operation(
+    coordinator: SemanticSnapshotCoordinator, client: Any, resource_id: str, asset_id: str,
+    setting: OperationSetting, value: Mapping[str, Any],
 ) -> bool:
-    """Send one setting of the joined resource as a semantic operation.
+    """Send one wire value to the capability of a resource as a semantic operation.
 
-    Return false, with nothing sent, when the native record names no resource or
-    the resource does not have the capability; the caller then uses the driver
-    method. A revision conflict causes one new read and one new request. Every
-    other result that is not a confirmation raises.
+    Return false, with nothing sent, when the snapshot read just before the
+    request has no such capability for the resource. A revision conflict causes
+    one new read and one new request. Every other result that is not a
+    confirmation raises.
     """
-    coordinator = None if runtime is None else runtime.semantic_snapshot_coordinator
-    read = None if coordinator is None or coordinator.supported is not True else coordinator.data
-    joined = _joined_asset(read, record)
-    if joined is None:
-        return False
-    resource_id, asset_id = joined
-    client = runtime.connection.client
+    read = coordinator.data
     snapshot = await _read_snapshot(client, asset_id)
     capability = _capability(read, snapshot, resource_id, setting)
     if capability is None:
@@ -195,3 +204,21 @@ async def async_send_setting(
     _report(result)
     await coordinator.async_request_refresh()
     return True
+
+
+async def async_send_setting(
+    runtime: HelianthusRuntime | None, record: NativeRecord, setting: OperationSetting, value: float | str,
+) -> bool:
+    """Send one heating setting of the joined resource as a semantic operation.
+
+    Return false, with nothing sent, when the native record names no resource or
+    the resource does not have the capability; the caller then uses the driver
+    method.
+    """
+    coordinator = None if runtime is None else runtime.semantic_snapshot_coordinator
+    read = None if coordinator is None or coordinator.supported is not True else coordinator.data
+    joined = _joined_asset(read, record)
+    if joined is None:
+        return False
+    return await async_send_operation(
+        coordinator, runtime.connection.client, *joined, setting, _wire_value(setting, value))

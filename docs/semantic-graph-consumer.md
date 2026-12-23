@@ -265,6 +265,56 @@ operation was sent.
   relation or `resource_id` joins that resource to the zone record.
 - Every quantity without a semantic fact.
 
+## Settings of shared devices
+
+Each capability of a snapshot that allows a catalog operation gets one control
+on the device that the shared sensors of its resource use. The catalog entry of
+the operation gives the argument, and the argument gives the control:
+
+| Argument | Control |
+| --- | --- |
+| Quantity with a unit | Number |
+| Symbol with declared symbols | Select |
+| Boolean | Switch |
+
+- The control is created enabled, under the unique ID of the resource and the
+  operation. Without a reported value it is created hidden.
+- The control shows the value that the device reports for the argument element,
+  and never the requested value. A value that the rules of
+  [Admission](#admission) refuse shows as unknown; the control can still be used.
+- The control is unavailable while the resource does not have the capability,
+  or its availability is not `available` or `degraded`.
+- A change sends one `semantic_operation`, as [Settings](#settings) describes.
+  A resource without the capability has no other write path.
+- A setting that an existing heating entity offers gets no second control.
+- A quantity is shown in the unit of [Units and classes](#units-and-classes)
+  and sent in the wire unit.
+- Only the argument of the operation is sent. A device that needs a further
+  parameter of the operation refuses the request, and the action reports it.
+
+### Limits
+
+For each bound, the first source that states it counts:
+
+1. The `bounds` of the driver method with the name of the operation, in the
+   driver namespace (`tree_list`). No published member joins a method to a
+   resource, so a bound counts only while every instance that serves the method
+   states the same bounds, in the unit of the argument.
+2. The bounds that the catalog declares for the argument.
+
+The allocated charger current also has the installed maximum,
+`evse.limit.configured_current` of the connector or of what contains it, when
+that is lower. Where no source states a bound, the number has none on that
+side, and the device decides.
+
+### Release
+
+A catalog operation can name the argument value that ends a limit. Such a limit
+has a switch beside its number. Off sends the release value. On sends the
+reported limit again; without a reported value, set the number. No published
+fact states whether a limit is in force: the switch is on while the device
+reports a limit value, and unknown otherwise.
+
 ## Actions
 
 Four actions return the served graph records. They write nothing and return a
