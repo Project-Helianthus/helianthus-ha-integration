@@ -7,6 +7,10 @@ import pytest
 
 from test_semantic_snapshot_client import value
 from test_semantic_snapshot_sensors import readable, refresh, setup, shared
+from test_thermal_lens_entities import (
+    Installation, installation,
+    isolated_home_assistant,  # noqa: F401
+)
 
 
 DIGEST = "sha256:" + "1" * 64
@@ -236,3 +240,248 @@ def test_only_an_ordinary_element_with_a_reading_is_visible_and_every_entity_is_
     assert sensor.available is not stale
     assert sensor._attr_entity_registry_visible_default is visible
     assert getattr(sensor, "_attr_entity_registry_enabled_default", True) is True
+
+
+# Why an element has no device class, no state class or neither.
+STATE = "a state, not a number"
+TEXT = "a text"
+TIME = "a point in time, shown as ISO text"
+COUNT = "a count, index or key"
+DIFFERENCE = "a temperature difference, not a temperature"
+ARGUMENT = "the argument of an operation has no state class"
+NOT_A_READING = "a limit, rating, program, preset or configured duration, not a reading"
+NOT_A_DURATION = "a time of day or a statistics window, not a duration"
+ESTIMATE = "an estimate that rises and falls; the energy class is for a total"
+NO_CLASS = "Home Assistant has no class for this quantity"
+SETTING_WITHOUT_CLASS = "a configured value or rating, for which Home Assistant has no class"
+
+# (display unit, device class, state class), the reason for a missing class, and
+# the elements without their "thermal." prefix. The eBUS, eeBUS and CAN drivers
+# can publish only catalog elements, so every thermal fact of the recorded
+# element catalog is listed.
+THERMAL = (
+    (('%', None, None), ARGUMENT, """
+        demand.level setpoint.pump_level setpoint.valve_target_level
+    """),
+    (('°C', 'temperature', None), ARGUMENT, """
+        dhw.setpoint_temperature_value room.setpoint_cooling_value room.setpoint_heating_value
+        room.setpoint_occupied_cooling room.setpoint_occupied_heating room.setpoint_temperature_setpoint
+        setpoint.circuit_fixed_flow_temperature setpoint.dhw_temperature_setpoint
+        setpoint.heat_generator_flow_temperature setpoint.occupied_cooling setpoint.occupied_heating
+        setpoint.temperature_setpoint setpoint.terminal_unit_cooling setpoint.terminal_unit_heating
+        setpoint.unoccupied_cooling setpoint.unoccupied_heating
+    """),
+    ((None, None, 'measurement'), COUNT, """
+        fan.speed_step
+    """),
+    ((None, None, None), COUNT, """
+        detector.default_sensitivity_level detector.sensitivity_level detector.supported_sensitivity_levels
+        dhw.key_temperature_setpoint fan.speed_step_maximum fan.speed_step_setting preset.maximum_count
+        program.maximum_count program.maximum_entries program.maximum_entries_per_day room.key_cooling_setpoint
+        room.key_heating_setpoint suggestion.current suggestion.maximum_count
+    """),
+    (('°C', None, None), DIFFERENCE, """
+        calibration.temperature_offset configuration.emergency_heat_delta dhw.setpoint_temperature_step
+        limit.minimum_setpoint_deadband limit.setpoint_step room.limit_setpoint_step room.setpoint_cooling_step
+        room.setpoint_heating_step setpoint.change_amount
+    """),
+    (('kWh', None, 'measurement'), ESTIMATE, """
+        dhw.estimated_heat_required
+    """),
+    (('s', None, None), NOT_A_DURATION, """
+        air.statistic_window program.entry_end program.entry_start
+    """),
+    (('L/min', 'volume_flow_rate', None), NOT_A_READING, """
+        nameplate.pump_maximum_constant_flow nameplate.pump_maximum_flow nameplate.pump_minimum_constant_flow
+    """),
+    (('W', 'power', None), NOT_A_READING, """
+        nameplate.cooling_capacity
+    """),
+    (('bar', 'pressure', None), NOT_A_READING, """
+        nameplate.pump_maximum_compensated_pressure nameplate.pump_maximum_constant_pressure
+        nameplate.pump_maximum_pressure nameplate.pump_minimum_compensated_pressure
+        nameplate.pump_minimum_constant_pressure
+    """),
+    (('m³', 'volume', None), NOT_A_READING, """
+        nameplate.store_volume
+    """),
+    (('s', 'duration', None), NOT_A_READING, """
+        configuration.valve_default_open_duration dhw.boost_duration hold.duration valve.open_duration
+    """),
+    (('°C', 'temperature', None), NOT_A_READING, """
+        dhw.boost_temporary_setpoint dhw.setpoint_temperature_maximum dhw.setpoint_temperature_minimum hold.setpoint
+        limit.absolute_maximum_cooling_setpoint limit.absolute_maximum_heating_setpoint
+        limit.absolute_minimum_cooling_setpoint limit.absolute_minimum_heating_setpoint
+        limit.circuit_flow_temperature_maximum limit.circuit_flow_temperature_minimum
+        limit.heat_generator_dhw_charging_flow_temperature_maximum
+        limit.heat_generator_heating_flow_temperature_maximum limit.maximum_cooling_setpoint
+        limit.maximum_heating_setpoint limit.minimum_cooling_setpoint limit.minimum_heating_setpoint
+        nameplate.pump_maximum_constant_temperature nameplate.pump_minimum_constant_temperature
+        preset.cooling_setpoint preset.heating_setpoint program.entry_cooling_setpoint
+        program.entry_heating_setpoint room.limit_absolute_maximum_cooling_setpoint
+        room.limit_absolute_maximum_heating_setpoint room.limit_absolute_minimum_cooling_setpoint
+        room.limit_absolute_minimum_heating_setpoint room.limit_maximum_cooling_setpoint
+        room.limit_maximum_heating_setpoint room.limit_minimum_cooling_setpoint room.limit_minimum_heating_setpoint
+        room.setpoint_cooling_maximum room.setpoint_cooling_minimum room.setpoint_heating_maximum
+        room.setpoint_heating_minimum
+    """),
+    (('%', None, 'measurement'), NO_CLASS, """
+        air.volume_fraction demand.cooling demand.heating dhw.charge_ratio fan.speed_ratio filter.condition
+        measurement.pump_capacity measurement.valve_level measurement.valve_position water_tank.condition
+    """),
+    (('Bq/m³', None, 'measurement'), NO_CLASS, """
+        air.radon_concentration
+    """),
+    (('kg/m³', None, 'measurement'), NO_CLASS, """
+        air.mass_concentration
+    """),
+    (('rpm', None, 'measurement'), NO_CLASS, """
+        measurement.compressor_speed measurement.pump_speed
+    """),
+    (('%', 'humidity', 'measurement'), None, """
+        measurement.circuit_humidity measurement.humidity measurement.sensor_humidity
+        measurement.terminal_unit_humidity
+    """),
+    (('L/min', 'volume_flow_rate', 'measurement'), None, """
+        measurement.dhw_flow_rate measurement.extract_air_flow measurement.flow_rate
+        measurement.heat_generator_flow_rate measurement.pump_flow_rate measurement.supply_air_flow
+        measurement.valve_flow_rate
+    """),
+    (('W', 'power', 'measurement'), None, """
+        measurement.electrical_power measurement.pump_power measurement.solar_power measurement.thermal_power
+    """),
+    (('bar', 'pressure', 'measurement'), None, """
+        measurement.circuit_water_pressure measurement.pump_pressure measurement.refrigerant_high_side_pressure
+        measurement.refrigerant_low_side_pressure measurement.system_water_pressure measurement.water_pressure
+    """),
+    (('kWh', 'energy', 'total'), None, """
+        energy.electrical_consumed energy.heat_output energy.pump_consumed energy.solar_yield
+    """),
+    (('s', 'duration', 'measurement'), None, """
+        valve.remaining_duration
+    """),
+    (('s', 'duration', 'total'), None, """
+        measurement.pump_running_time
+    """),
+    (('°C', 'temperature', 'measurement'), None, """
+        measurement.air_temperature measurement.circuit_flow_temperature measurement.circuit_return_temperature
+        measurement.coil_temperature measurement.collector_temperature measurement.dew_point
+        measurement.dhw_circuit_flow_temperature measurement.dhw_circuit_return_temperature
+        measurement.dhw_temperature measurement.exhaust_air_temperature measurement.extract_air_temperature
+        measurement.heat_generator_flow_temperature measurement.heat_generator_return_temperature
+        measurement.outdoor_air_temperature measurement.outdoor_air_temperature_average
+        measurement.outdoor_intake_air_temperature measurement.pump_medium_temperature
+        measurement.refrigerant_condensing_temperature measurement.refrigerant_evaporating_temperature
+        measurement.sensor_temperature measurement.solar_flow_temperature measurement.solar_return_temperature
+        measurement.store_bottom_temperature measurement.store_temperature measurement.store_top_temperature
+        measurement.supply_air_temperature measurement.system_flow_temperature
+        measurement.terminal_unit_air_temperature room.measurement_air_temperature setpoint.circuit_flow_temperature
+    """),
+    (('%', None, None), SETTING_WITHOUT_CLASS, """
+        air.uncertainty configuration.valve_default_open_level configuration.valve_level_step dhw.boost_target_ratio
+        dhw.boost_target_reheat_ratio fan.speed_setting
+    """),
+    (('rpm', None, None), SETTING_WITHOUT_CLASS, """
+        nameplate.pump_maximum_constant_speed nameplate.pump_maximum_speed nameplate.pump_minimum_constant_speed
+    """),
+    ((None, None, None), STATE, """
+        action.state action.zone_state air.level air.measurement_medium configuration.ac_type
+        configuration.compressor_type configuration.control_sequence configuration.display_unit
+        configuration.keypad_lockout configuration.refrigerant_type configuration.remote_sensing
+        configuration.schedule_programming detector.alarms_active detector.alarms_enabled detector.alarms_supported
+        detector.alarms_suppressed detector.sensor_fault dhw.boost_emergency dhw.boost_one_shot dhw.boost_state
+        dhw.heat_demand dhw.heater_types dhw.one_time_overrun dhw.setpoint_temperature_modes
+        dhw.setpoint_temperature_relation_complete fan.airflow_direction fan.mode fan.mode_sequence fan.rock_setting
+        fan.rock_support fan.wind_setting fan.wind_support filter.change_indication filter.degradation_direction
+        filter.in_place filter.kind filter.replacement_product_kind hold.state measurement.air_quality
+        measurement.louver_position mode.dhw mode.dhw_supported mode.pump_control mode.pump_effective_control
+        mode.pump_effective_operation mode.pump_operation mode.system mode.terminal_unit mode.ventilation mode.zone
+        mode.zone_cooling overrun.hvac_system_off overrun.one_day_at_home overrun.one_day_away overrun.one_time_dhw
+        overrun.one_time_ventilation overrun.party overrun.sg_ready_condition_1 overrun.sg_ready_condition_3
+        overrun.sg_ready_condition_4 overrun.valve_kick preset.built_in preset.scenario preset.supported_scenarios
+        program.built_in program.entry_days program.entry_state program.entry_system_mode program.supported_types
+        program.system_mode room.mode_zone room.mode_zone_cooling room.mode_zone_cooling_supported
+        room.mode_zone_supported room.setpoint_cooling_modes room.setpoint_cooling_relation_complete
+        room.setpoint_heating_modes room.setpoint_heating_relation_complete setpoint.change_source
+        setpoint.valve_target_state status.fault status.freeze status.heat_generator_fault
+        status.heat_generator_operation status.leak status.maintenance status.occupancy status.operation status.pump
+        status.pump_alarms status.pump_running status.terminal_unit_errors status.terminal_unit_fault
+        status.terminal_unit_operation status.terminal_unit_power status.valve_faults status.valve_state
+        status.window status.zone_running_state suggestion.active suggestion.not_following_reason
+        water_tank.change_indication water_tank.degradation_direction water_tank.in_place
+    """),
+    ((None, None, None), TEXT, """
+        filter.replacement_product_identifier preset.active_handle preset.name program.active_handle
+        program.entry_preset program.name program.preset suggestion.preset water_tank.replacement_product_identifier
+    """),
+    ((None, None, None), TIME, """
+        filter.last_changed hold.expiry setpoint.change_time suggestion.effective_time suggestion.expiration
+        valve.auto_close_time water_tank.last_changed
+    """),
+)
+
+
+def test_every_thermal_element_has_its_unit_and_classes_or_the_reason_for_none():
+    from custom_components.helianthus.graph_read import decode_catalog_metadata
+    from custom_components.helianthus.ha_class_map import element_presentation, sensor_presentation
+    from semantic_graph_fixtures import recorded_reply
+
+    recorded = decode_catalog_metadata(json.loads(recorded_reply("semantic_element_catalog")))
+    units = {ref.element_id: "" if declared.unit.definition is None else declared.unit.definition.element_id
+             for ref, declared in recorded.field_metadata.items()}
+    arguments = {ref.element_id for ref in recorded.operation_arguments}
+    listed = [("thermal." + name, shown, reason) for shown, reason, names in THERMAL for name in names.split()]
+    assert sorted(element for element, _, _ in listed) == sorted(
+        ref.element_id for ref in recorded.facts if ref.element_id.startswith("thermal."))
+    for element, shown, reason in listed:
+        presentation, _ = sensor_presentation(element, units[element], operation_argument=element in arguments)
+        assert (presentation.display_unit, presentation.device_class, presentation.state_class) == shown, element
+        assert (reason is None) == (None not in shown[1:]), element
+        # A setting control keeps the presentation without a class.
+        control, _ = element_presentation(element, units[element])
+        assert (control.display_unit, control.device_class, control.state_class) == (shown[0], None, None), element
+
+
+@pytest.mark.parametrize("element, wire_unit, unit", [
+    ("thermal.measurement.air_temperature", "unit.pascal", "bar"),
+    ("thermal.measurement.system_water_pressure", "unit.kelvin", "°C"),
+    ("thermal.measurement.humidity", "unit.watt", "W"),
+])
+def test_a_heating_class_needs_the_wire_unit_of_its_display_unit(element, wire_unit, unit):
+    from custom_components.helianthus.ha_class_map import sensor_presentation
+
+    presentation, _ = sensor_presentation(element, wire_unit)
+    assert (presentation.display_unit, presentation.device_class, presentation.state_class) == (unit, None, None)
+
+
+# element, resource, subject dimension, reading; value, unit, device class, state class, visible.
+GRAPH_ONLY = (
+    ("thermal.measurement.heat_generator_flow_temperature", "generator", "heat_generator", ("unit.kelvin", "31315", -2),
+     ("40", "°C", "temperature", "measurement", True)),
+    ("thermal.measurement.system_water_pressure", "system", "system", ("unit.pascal", "15", 4),
+     ("1.5", "bar", "pressure", "measurement", True)),
+    ("thermal.measurement.dhw_flow_rate", "hot-water", "dhw", ("unit.cubic_metre_per_second", "2", -4),
+     ("12", "L/min", "volume_flow_rate", "measurement", True)),
+    ("thermal.energy.heat_output", "generator", "heat_generator", ("unit.joule", "9", 5),
+     ("0.25", "kWh", "energy", "total", True)),
+    ("thermal.limit.setpoint_step", "zone-a", "zone", ("unit.kelvin", "5", -1),
+     ("0.5", "°C", None, None, False)),
+)
+
+
+@pytest.mark.usefixtures("isolated_home_assistant")
+def test_a_heating_value_that_only_the_graph_has_looks_like_a_home_assistant_entity():
+    plan = installation()
+    plan["facts"] += [
+        {"element": element, "dimension": "thermal.dimension." + dimension, "resource": "resource:heating-" + resource,
+         "quantity": {"unit": unit, "number": {"coefficient": coefficient, "exponent10": exponent}}}
+        for element, resource, dimension, (unit, coefficient, exponent), _ in GRAPH_ONLY]
+    installed = Installation(plan).set_up()
+    shown = {entity.descriptor.fact_id: entity for entity in installed.entities.values()
+             if hasattr(entity, "descriptor")}
+    for element, _, _, _, (number, unit, device_class, state_class, visible) in GRAPH_ONLY:
+        entity = shown[element]
+        assert (entity.native_value, entity._attr_native_unit_of_measurement, entity._attr_device_class,
+                entity._attr_state_class) == (Decimal(number), unit, device_class, state_class), element
+        assert entity._attr_entity_registry_visible_default is visible, element
+        assert getattr(entity, "_attr_entity_registry_enabled_default", True) is True, element

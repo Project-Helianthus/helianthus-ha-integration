@@ -108,7 +108,7 @@ symbols of an element when it publishes field declarations. Otherwise the
 integration uses its static row of the element. When there is no static row
 either, the catalog entry gives the kind and the symbols, and the first reading
 gives the unit. `ha_class_map.py` contains only the display unit, device class
-and state class of Home Assistant.
+and state class of Home Assistant, and which heating values are ordinary.
 
 A promoted element without a row in that table still gets a sensor, without a
 device class or state class. Its wire unit decides the display unit, so a new
@@ -128,7 +128,36 @@ table is shown as it is on the wire.
 
 The catalog gives kelvin for temperatures and for temperature differences. An
 element is a difference when its ID ends in `_step`, `_offset`, `_delta`,
-`_deadband` or `_amount`.
+`_deadband` or `_amount`. A difference is shown in °C without the temperature
+device class, so it is never treated as a temperature.
+
+### Heating classes
+
+A heating value that has no earlier entity gets these classes on its shared
+sensor:
+
+| Heating value | Unit | Device class | State class |
+| --- | --- | --- | --- |
+| Temperature reading | °C | `temperature` | `measurement` |
+| Temperature setpoint, limit, rating, program or preset | °C | `temperature` | none, except a setpoint that no operation takes: `measurement` |
+| Relative humidity | % | `humidity` | `measurement` |
+| Other level or demand reading | % | none | `measurement` |
+| Pressure reading | bar | `pressure` | `measurement` |
+| Volume flow reading | L/min | `volume_flow_rate` | `measurement` |
+| Power reading | W | `power` | `measurement` |
+| Energy counter | kWh | `energy` | `total` |
+| Pump running time | s | `duration` | `total` |
+
+Pump and compressor speeds and air concentrations have `measurement` without a
+device class. A power, pressure or volume flow rating, a store volume and a
+configured duration have their device class without a state class. `tests/test_ha_class_map.py` lists every `thermal.*` element with
+its unit and classes, or the reason why it has none.
+
+A class applies only while the wire unit of the element gives that display
+unit. As for every element, the argument of an operation has no state class, so
+it has no long-term statistics. The classes are for sensors only. A control of
+[Settings of shared devices](#settings-of-shared-devices) keeps its unit
+without a heating class.
 
 ### Visibility
 
@@ -136,12 +165,20 @@ Every shared sensor is created enabled. The integration never disables one. It
 creates these sensors hidden:
 
 - Diagnostic: the catalog puts the element on the diagnostic plane.
-- Advanced: the element has no row in `ha_class_map.py`.
+- Advanced: the element has no row in `ha_class_map.py` and is not an ordinary
+  heating value. Ordinary heating values are the readings, levels, demands,
+  modes and states of daily use; limits, ratings, programs, presets,
+  configuration values and temperature differences are advanced.
 - Sparse: the element has no admitted reading when its sensor is created.
 
 All other shared sensors are visible. Home Assistant uses this default only
 when it registers the entity, so a later change by a person stays. The PV,
 storage and EVSE M2M entities are visible.
+
+A diagnostic element of every device family also has the diagnostic entity
+category, so it is in the diagnostic section of its device. So do the
+maintenance and overrun facts. A shared sensor that follows a PV or storage M2M
+reading takes the category of that consumer, which has none.
 
 ### Declared losses
 
@@ -264,6 +301,20 @@ operation was sent.
 - The zone valve position. Its fact belongs to a terminal unit, and no published
   relation or `resource_id` joins that resource to the zone record.
 - Every quantity without a semantic fact.
+
+### Gateway and adapter values
+
+These values stay native because the graph has no element for them:
+
+| Value | Read by |
+| --- | --- |
+| Daemon status: status, firmware version, updates available, initiator address, admission and source selection | `coordinator_status.py` |
+| Adapter status: status, firmware version, updates available | `coordinator_status.py` |
+| Adapter hardware: temperature, supply voltage, minimum and maximum eBUS voltage, restart count, reset cause, Wi-Fi signal | `coordinator_adapter_info.py` |
+| Current boiler error | `vaillant_b503.py` |
+
+The `equipment.*` elements of the catalog describe equipment resources of the
+graph. No published fact or relation joins one of them to these values.
 
 ## Settings of shared devices
 

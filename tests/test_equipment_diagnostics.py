@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
+from pathlib import Path
 
 import pytest
 
+from test_semantic_setting_entities import Plant, plant
 from test_thermal_lens_entities import (
-    DHW_OVERRUN, MAINTENANCE, Installation, component, installation,
+    BOILER, DHW_OVERRUN, MAINTENANCE, Installation, component, installation,
     isolated_home_assistant,  # noqa: F401
 )
 
@@ -95,3 +98,73 @@ def test_the_download_lists_relay_relations_only_when_the_reply_contains_them():
                                 "state": "qualified"}]
     json.dumps(reply)
     assert not [key for key in installed.entities if "relay" in key]
+
+
+# element, pack, resource, subject dimension, equipment whose device shows it.
+FAULTS = (
+    ("storage.status.alarm", "storage", "battery", "storage.dimension.pack", "battery"),
+    ("pv.status.fault", "pv", "inverter", "pv.dimension.inverter", "inverter"),
+    ("evse.status.fault", "evse", "evse", "evse.dimension.evse", "charger"),
+)
+
+
+def assert_hidden_diagnostic(entity) -> None:
+    assert entity.native_value == "present" and entity.available
+    assert entity._attr_entity_category == "diagnostic"
+    assert entity._attr_entity_registry_visible_default is False
+    assert getattr(entity, "_attr_entity_registry_enabled_default", True) is True
+
+
+@pytest.mark.parametrize("element, pack, resource, dimension, equipment", FAULTS,
+                         ids=["battery", "inverter", "charger"])
+def test_a_fault_fact_is_an_enabled_hidden_diagnostic_entity_of_its_equipment(
+        element, pack, resource, dimension, equipment):
+    plan = plant()
+    plan["facts"].append({"resource": "resource:" + resource, "element": element, "pack": pack,
+                          "dimension": dimension, "symbol": "present"})
+    installed = Plant(plan).set_up()
+    [entity] = shared(installed, element)
+    assert_hidden_diagnostic(entity)
+    identities = component("resource_identity")
+    assert entity.device_info["identifiers"] == {
+        identities.resource_device_identifier("entry-1", "resource:" + equipment)}
+
+
+def test_a_boiler_fault_fact_is_an_enabled_hidden_diagnostic_entity_of_the_boiler():
+    element = "thermal.status.heat_generator_fault"
+    plan = installation()
+    plan["facts"].append({"element": element, "dimension": "thermal.dimension.heat_generator",
+                          "resource": "resource:heating-generator", "symbol": "present"})
+    installed = Installation(plan).set_up()
+    [entity] = shared(installed, element)
+    assert_hidden_diagnostic(entity)
+    assert BOILER in installed.device_of("sensor." + entity._attr_unique_id).identifiers
+    # Only the maintenance and overrun facts have their own icon.
+    assert "_attr_icon" not in vars(entity)
+
+
+def test_the_category_follows_the_plane_of_every_catalog_element():
+    fixture = Path(__file__).parent / "fixtures" / "gateway_semantic_element_catalog.json.gz"
+    entries = json.loads(gzip.decompress(fixture.read_bytes()))["entries"]
+    present = component("equipment_diagnostics").present_diagnostic
+    icon = component("equipment_diagnostics").diagnostic_icon
+    facts = [entry for entry in entries if entry["ElementKind"] == "fact"]
+    families = set()
+    for entry in facts:
+        element, planes = entry["Ref"]["id"], entry["Planes"]
+        entity = type("Entity", (), {})()
+        present(entity, element, planes)
+        diagnostic = "diagnostic" in planes or icon(element) is not None
+        assert getattr(entity, "_attr_entity_category", None) == ("diagnostic" if diagnostic else None), element
+        if "diagnostic" in planes:
+            families.add(element.partition(".")[0])
+    assert families == {entry["Ref"]["id"].partition(".")[0] for entry in facts}
+
+
+def test_an_ordinary_heating_value_gets_no_diagnostic_category():
+    plan = installation()
+    element = "thermal.measurement.system_water_pressure"
+    plan["facts"].append({"element": element, "dimension": "thermal.dimension.system", "resource": SYSTEM,
+                          "quantity": {"unit": "unit.pascal", "number": {"coefficient": "15", "exponent10": 4}}})
+    [entity] = shared(Installation(plan).set_up(), element)
+    assert getattr(entity, "_attr_entity_category", None) is None
