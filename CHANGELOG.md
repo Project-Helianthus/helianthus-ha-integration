@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The calendars of zones and hot water show the weekly programs of the semantic
+  graph when it has them, and the native schedule reply otherwise. Any other
+  resource with a weekly program gets a calendar on its device. A hot-water
+  period keeps the temperature of the native reply. A stale or missing program
+  makes only its own calendar unavailable; before, a calendar without a program
+  stayed available without events. Existing calendars keep their names, unique
+  IDs and devices. The program periods get no shared sensor.
+
 - The thermostat sends the zone modes off and auto, and the start and end of a
   quick veto, as shared operations, and the water heater its target temperature,
   when the installation offers them. The manual zone mode and holidays keep the

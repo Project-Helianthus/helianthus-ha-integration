@@ -293,6 +293,40 @@ A fact that an existing entity shows gets no shared sensor. The other
 maintenance and overrun facts are diagnostic entities. A source can withdraw an
 overrun fact when the overrun ends; its entity is then unavailable.
 
+### Weekly programs
+
+The calendar of a zone or of hot water shows the program of its joined resource
+when the graph states periods of that program. The time program is `heating` or
+`dhw`. A period is the facts `thermal.program.entry_days`, `entry_start` and
+`entry_end` (seconds from midnight) and, when stated,
+`entry_heating_setpoint`, grouped by `thermal.dimension.program_entry` and
+`thermal.dimension.time_program`. A period gives one event on each of its
+weekdays. An `entry_days` value that is not a weekday gives no event.
+
+- Without period facts of a program, the calendar reads the native schedule
+  reply. This includes the cooling, circulation and silent calendars.
+- A period fact that [Admission](#admission) refuses, or a period without days,
+  start or end, makes only that calendar unavailable. The native reply does not
+  replace it. A calendar whose program neither source states is unavailable.
+- A period without a temperature fact takes the temperature of the native period
+  with the same weekday, start and end. This is how a hot-water period keeps its
+  temperature: the graph has none.
+- Every other resource with a weekly program gets its own calendar on the device
+  of the resource, when the program appears. No option and no reload is needed.
+  Its unique ID contains the config entry ID, the resource ID,
+  `thermal.program` and the time program. Such a calendar has no events when the
+  resource states only `thermal.program.maximum_entries_per_day`; it is
+  unavailable when the resource states neither.
+- A resource that the native zone or hot-water record names keeps the unique ID
+  and device of that record's calendar, also when the native reply lacks the
+  program. While the native resource names are not known, the graph adds no
+  calendar.
+- The period facts get no shared sensor.
+
+The integration has no action that writes a time program. The driver methods
+`set_zone_time_program` and `set_dhw_time_program` write it; the calendar shows
+what the driver read back and published.
+
 ### Settings
 
 Every setting of the thermostat, the water heater and the other heating entities
@@ -333,8 +367,8 @@ operation was sent.
 
 ### Quantities that stay native
 
-- Calendars, schedules and the schedule actions. They belong to the device of
-  the joined zone or hot-water resource.
+- The cooling, circulation and silent programs, and the temperature of a
+  hot-water period; see [Weekly programs](#weekly-programs).
 - Error and service history (B503).
 - The zone setpoint. The graph has the manual zone setpoint, not the effective
   one that the thermostat shows.
@@ -459,6 +493,9 @@ fails shows its error code. An entry without a cut shows `no cut`.
 ## Current limits
 
 - Thermal and EVSE resources get entities when the gateway serves their graph.
+- A reply accounts for at most 32 facts of one element for one asset, and a
+  reply with more is refused. Weekly programs have one fact of an element for
+  each period. What the gateway serves for longer programs is Unknown.
 - Heating entities use the graph only as [Heating](#heating) describes. An
   installation without a published heating resource keeps its driver values,
   settings and devices.
