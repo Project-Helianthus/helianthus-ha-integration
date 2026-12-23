@@ -66,6 +66,13 @@ _OUTPUTS = {
     ("pv.ac.voltage", "L2"): (_OUTPUT_PREFIX + "inverter.ac.voltage.phase_b", "exact", None),
     ("pv.ac.voltage", "L3"): (_OUTPUT_PREFIX + "inverter.ac.voltage.phase_c", "exact", None),
 }
+# The items of the gateway's photovoltaic target. The three without a fact stay
+# withheld.
+_REQUESTED = frozenset(("fact", item) for item, *_ in _OUTPUTS.values()) | frozenset(
+    ("fact", _OUTPUT_PREFIX + item)
+    for item in ("inverter.ac.current.total", "inverter.events.1", "inverter.events.2"))
+_OPERATING_OUTPUT = _OUTPUT_PREFIX + "inverter.operating_state"
+_PACK_IDS = ("helianthus.pack.pv", "helianthus.pack.infrastructure")
 _SUBJECT_KINDS = {
     "pv.dimension.inverter": "resource.inverter", "pv.dimension.system": "resource.pv_system",
     "pv.dimension.phase": "resource.phase",
@@ -180,7 +187,7 @@ def _subject(semantic_key: tuple[str, str, str], fixed: str | None, inverter_id:
     return subject.slot, text
 def _key(value: object, context: str) -> tuple[str, str, str]:
     item = _map(value, {"pack_id", "pack_version", "fact_id", "dimensions"}, context)
-    if item["pack_id"] != "helianthus.pack.pv" or item["pack_version"] != "1.0.0" or not isinstance(item["dimensions"], list) or len(item["dimensions"]) != 1: raise PVM2MProtocolError(f"invalid {context}")
+    if item["pack_id"] not in _PACK_IDS or item["pack_version"] != "1.0.0" or not isinstance(item["dimensions"], list) or len(item["dimensions"]) != 1: raise PVM2MProtocolError(f"invalid {context}")
     dimension = _map(item["dimensions"][0], {"id", "value"}, context)
     typed = _map(dimension["value"], {"kind", "text"}, context)
     if typed["kind"] != "text": raise PVM2MProtocolError(f"invalid {context}")
@@ -264,18 +271,26 @@ def _error(payload: Mapping[str, Any]) -> None:
     code = _map(error["extensions"], {"code"}, "error")["code"]
     if error["message"] != "M2M request failed" or error["path"] != ["semantic_pv_current"] or not isinstance(code, str): raise PVM2MProtocolError("invalid error envelope")
     raise PVM2MRemoteError(code)
-def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], energy_key: tuple[str, str, str] | None, published: Mapping[tuple[str, str, str], str]) -> None:
+def _requested(value: list[object]) -> set[tuple[str, str]]:
+    requested = set()
+    for raw in value:
+        request = _map(raw, {"item_id", "kind"}, "projection request")
+        pair = (_text(request["kind"], "projection request kind", 96), _text(request["item_id"], "projection request item", 96))
+        if pair in requested:
+            raise PVM2MProtocolError("duplicate projection request")
+        requested.add(pair)
+    if requested != _REQUESTED:
+        raise PVM2MProtocolError("unexpected PV projection request")
+    return requested
+def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], energy_key: tuple[str, str, str] | None, published: Mapping[tuple[str, str, str], str]) -> set[tuple[str, str, str]]:
+    """Check the accounting and return the published keys that the target withholds."""
     item = _map(value, {"contract", "manifest", "snapshot_id", "revisions", "requested", "dispositions"}, "projection")
     if item["contract"] != "helianthus.semantic.projection/v1" or item["snapshot_id"] != snapshot_id or _revisions(item["revisions"], "projection revisions") != revisions: raise PVM2MProtocolError("invalid projection binding")
     manifest = _map(item["manifest"], {"target_id", "target_version", "kernel_version", "pack_versions", "mapping_revision"}, "projection manifest")
     if manifest["target_id"] != "target:gateway-semantic-pv" or manifest["target_version"] != "1.0.0" or manifest["kernel_version"] != "helianthus.semantic.kernel/v1" or manifest["mapping_revision"] != "1" or manifest["pack_versions"] != [{"id": "helianthus.pack.pv", "version": "1.0.0"}]: raise PVM2MProtocolError("invalid projection manifest")
     if not isinstance(item["requested"], list) or not isinstance(item["dispositions"], list) or len(item["requested"]) != len(item["dispositions"]): raise PVM2MProtocolError("invalid projection accounting")
-    requested = set()
-    for raw in item["requested"]:
-        request = _map(raw, {"item_id", "kind"}, "projection request")
-        pair = (_text(request["kind"], "projection request kind", 96), _text(request["item_id"], "projection request item", 96))
-        if pair in requested: raise PVM2MProtocolError("duplicate projection request")
-        requested.add(pair)
+    requested = _requested(item["requested"])
+    state_withheld = False
     energy_loss = energy_key is None; dispositions = set(); accounted = set()
     for raw in item["dispositions"]:
         disposition = _map(raw, {"kind", "item_id", "outcome", "source_keys", "loss"}, "projection disposition", {"reason"})
@@ -283,6 +298,10 @@ def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], ene
         if pair in dispositions: raise PVM2MProtocolError("duplicate projection disposition")
         if pair not in requested: raise PVM2MProtocolError("unrequested projection disposition")
         dispositions.add(pair)
+        if disposition["outcome"] not in ("exact", "transformed", "withheld") or (disposition["outcome"] == "withheld") != (disposition["source_keys"] == []):
+            raise PVM2MProtocolError("invalid projection outcome")
+        if pair == ("fact", _OPERATING_OUTPUT) and disposition["outcome"] == "withheld":
+            state_withheld = disposition.get("reason") == "mapping.symbol_unavailable"
         if isinstance(disposition["source_keys"], list) and len(disposition["source_keys"]) == 1:
             key = _key(disposition["source_keys"][0], "projection source")
             expected = _OUTPUTS.get((key[0], published.get(key)))
@@ -298,7 +317,10 @@ def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], ene
             energy_loss = pair == ("fact", _ENERGY_OUTPUT) and isinstance(disposition["source_keys"], list) and len(disposition["source_keys"]) == 1 and _key(disposition["source_keys"][0], "energy projection source") == energy_key and disposition["outcome"] == "transformed" and disposition.get("reason") == "counter_continuity_unavailable" and isinstance(disposition["loss"], list) and any(isinstance(loss, Mapping) and loss.get("kind") == "policy" for loss in disposition["loss"])
     if dispositions != requested: raise PVM2MProtocolError("incomplete projection disposition")
     if not energy_loss: raise PVM2MProtocolError("missing counter continuity projection loss")
-    if accounted != set(published): raise PVM2MProtocolError("missing projection accounting for published fact")
+    # The target names the generating state alone and withholds every other one.
+    withheld = {key for key in published if state_withheld and key[0] == "pv.status.operating"}
+    if accounted != set(published) - withheld: raise PVM2MProtocolError("missing projection accounting for published fact")
+    return withheld
 
 def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> PVM2MSnapshot:
     if not isinstance(payload, Mapping): raise PVM2MProtocolError("response envelope must be an object")
@@ -321,18 +343,12 @@ def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> PVM2MSnap
         freshness, availability = _text(item["freshness"], "evaluated freshness", 32), _text(item["effective_availability"], "evaluated availability", 32)
         if cid in states or cid not in bindings or item["candidate_revision"] != bindings[cid][1] or freshness not in {"fresh", "stale", "expired"} or availability not in {"available", "degraded", "unavailable", "withdrawn"}: raise PVM2MProtocolError("invalid evaluated fact")
         states[cid] = (freshness, availability)
-    if set(states) != set(bindings) or not isinstance(current["selections"], list): raise PVM2MProtocolError("partial evaluation")
-    selected: set[str] = set()
-    for raw in current["selections"]:
-        item = _map(raw, {"contract", "snapshot_id", "revisions", "evaluation_digest", "context", "key", "policy_id", "policy_version", "selected_candidate", "candidate_revision", "presentation_only"}, "selection")
-        cid = _text(item["selected_candidate"], "selected candidate", 255)
-        if item["contract"] != "helianthus.semantic.selection/v1" or item["snapshot_id"] != snapshot_id or _revisions(item["revisions"], "selection revisions") != revisions or item["evaluation_digest"] != digest or item["policy_id"] != "policy:gateway-pv-single-qualified" or item["policy_version"] != "1.0.0" or item["presentation_only"] is not True or cid in selected or cid not in states or _key(item["key"], "selection key") != bindings[cid][0] or item["candidate_revision"] != bindings[cid][1] or states[cid] != ("fresh", "available"): raise PVM2MProtocolError("invalid selection")
-        selected.add(cid)
+    if set(states) != set(bindings): raise PVM2MProtocolError("partial evaluation")
+    if current["selections"] != []: raise PVM2MProtocolError("unexpected PV selection")
     facts: list[PVM2MFact] = []; energy_key = None; published = {}
     for fact, cid, semantic_key, _ in candidates:
         if fact is None: continue
         freshness, availability = states[cid]
-        if (freshness, availability) == ("fresh", "available") and cid not in selected: raise PVM2MProtocolError("missing selection for current fact")
         if fact.fact_id == "pv.energy.active_export_total": energy_key = semantic_key
         if availability in {"degraded", "withdrawn"}: continue
         published[semantic_key] = fact.dimension[1]
@@ -348,7 +364,8 @@ def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> PVM2MSnap
             )
         )
     if len({fact.key for fact in facts}) != len(facts): raise PVM2MProtocolError("duplicate mapped fact")
-    _projection(current["projection"], snapshot_id, revisions, energy_key, published)
+    withheld = _projection(current["projection"], snapshot_id, revisions, energy_key, published)
+    facts = [fact for fact in facts if fact.semantic_key not in withheld]
     return PVM2MSnapshot(expected_asset_ref, snapshot_id, revisions, digest, tuple(facts), _equipment_id(inverter_id, resources))
 
 def _reject_duplicate_pairs(pairs: Sequence[tuple[str, Any]]) -> dict[str, Any]:

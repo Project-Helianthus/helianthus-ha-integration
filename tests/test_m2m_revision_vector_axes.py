@@ -7,6 +7,7 @@ import sys
 from types import ModuleType
 
 import pytest
+from test_pv_m2m import FREQUENCY_ITEM, _account, _items
 
 
 # These parser tests need only the coordinator's generic base at import time.
@@ -54,7 +55,7 @@ def _response(consumer):
             ("evse.limit.allocated_current", "connector", "connector", "unit.ampere", "10"),
         ]
     )
-    facts, evaluated, selections, requested, dispositions = [], [], [], [], []
+    facts, evaluated, requested, dispositions = [], [], [], []
     for index, (fact_id, dimension, value, unit, coefficient) in enumerate(definitions):
         key = {"pack_id": f"helianthus.pack.{consumer}", "pack_version": "1.0.0",
                "fact_id": fact_id, "dimensions": [{"id": f"{consumer}.dimension.{dimension}",
@@ -83,12 +84,6 @@ def _response(consumer):
                       "conflicts": [], "revision": "1"})
         evaluated.append({"candidate_id": candidate_id, "candidate_revision": "1",
                           "freshness": "fresh", "effective_availability": "available"})
-        if consumer == "pv":
-            selections.append({"contract": "helianthus.semantic.selection/v1",
-                "snapshot_id": "snapshot:synthetic", "revisions": deepcopy(revisions),
-                "evaluation_digest": digest, "context": {}, "key": deepcopy(key),
-                "policy_id": "policy:gateway-pv-single-qualified", "policy_version": "1.0.0",
-                "selected_candidate": candidate_id, "candidate_revision": "1", "presentation_only": True})
         item_id = "projection.gateway.pv.inverter.ac.frequency" if consumer == "pv" else fact_id
         requested.append({"kind": "fact", "item_id": item_id})
         dispositions.append({"kind": "fact", "item_id": item_id, "outcome": "exact",
@@ -109,13 +104,17 @@ def _response(consumer):
     current = {"snapshot": snapshot, "evaluation": {
         "contract": "helianthus.semantic.evaluation/v1", "snapshot_id": "snapshot:synthetic",
         "revisions": deepcopy(revisions), "context": {}, "facts": evaluated, "evaluation_digest": digest},
-        "selections": selections, "projection": {
+        "selections": [], "projection": {
             "contract": "helianthus.semantic.projection/v1", "manifest": {
                 "target_id": f"target:gateway-semantic-{consumer}", "target_version": "1.0.0",
                 "kernel_version": "helianthus.semantic.kernel/v1", "pack_versions": [
                     {"id": f"helianthus.pack.{consumer}", "version": "1.0.0"}], "mapping_revision": "1"},
             "snapshot_id": "snapshot:synthetic", "revisions": deepcopy(revisions),
             "requested": requested, "dispositions": dispositions}}
+    if consumer == "pv":
+        full = _items()
+        _account(full, FREQUENCY_ITEM, facts[0]["key"])
+        current["projection"].update(full)
     field = "semantic_pv_current" if consumer == "pv" else "semantic_evse_current"
     return {"data": {field: current}}, current
 
@@ -145,7 +144,7 @@ def test_revision_axis_mismatch_rejects_the_relevant_join(join, axis, consumer):
     payload, current = _response(consumer)
     before = deepcopy(current)
     current[join]["revisions"][axis] = "99"
-    # Exactly one leaf changes; snapshot, the other join and selections stay valid.
+    # Exactly one leaf changes; snapshot and the other join stay valid.
     for section in ("snapshot", "evaluation", "projection", "selections"):
         if section != join:
             assert current[section] == before[section]

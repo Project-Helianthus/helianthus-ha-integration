@@ -427,6 +427,76 @@ def test_rejected_update_keeps_last_accepted_coordinator_facts() -> None:
     assert second.error == "contract_failure"
 
 
+def _rows(payload, fact_id):
+    return [row for row in payload["data"]["semantic_storage_current"]["projection"]["dispositions"] if row["item_id"] == fact_id]
+
+
+def _with_cell(payload, *, fact_id="storage.cell.voltage_minimum", resource="resource:cell"):
+    """Add one cell element with its cell record and its item."""
+    current = payload["data"]["semantic_storage_current"]
+    snapshot = current["snapshot"]
+    row = deepcopy(snapshot["facts"][1])
+    key = _key(fact_id, pack=resource)
+    key["dimensions"][0]["id"] = "storage.dimension.cell"
+    row["key"] = key
+    row["candidates"][0].update(candidate_id="candidate:cell", key=deepcopy(key))
+    snapshot["facts"].append(row)
+    cell = deepcopy(snapshot["resources"][0])
+    cell.update(resource_id="resource:cell", kind="resource.battery_cell")
+    cell["anchor"].update({"class": "component", "slot": "cell-1"})
+    snapshot["resources"].append(cell)
+    current["evaluation"]["facts"].append({"candidate_id": "candidate:cell", "candidate_revision": "1", "freshness": "fresh", "effective_availability": "available"})
+    current["projection"]["requested"].append({"kind": "fact", "item_id": fact_id})
+    current["projection"]["dispositions"].append({"kind": "fact", "item_id": fact_id, "outcome": "exact", "source_keys": [deepcopy(key)], "loss": []})
+    return payload
+
+
+def test_a_cell_element_is_accounted_but_not_published() -> None:
+    snapshot = storage_m2m.parse_m2m_response(_with_cell(_payload()), expected_asset_ref=ASSET)
+    assert [fact.fact_id for fact in snapshot.facts] == [definition[0] for definition in FACTS]
+
+
+@pytest.mark.parametrize("change", [{"resource": PACK}, {"resource": "resource:absent"}, {"fact_id": "storage.pack.power_of_a_cell", "resource": PACK}])
+def test_a_cell_dimension_must_name_a_cell_of_the_reply(change) -> None:
+    with pytest.raises(storage_m2m.StorageM2MProtocolError, match="dimension"):
+        storage_m2m.parse_m2m_response(_with_cell(_payload(), **change), expected_asset_ref=ASSET)
+
+
+def test_a_shown_element_cannot_use_the_cell_dimension() -> None:
+    payload = _with_cell(_payload(), fact_id="storage.pack.voltage")
+    with pytest.raises(storage_m2m.StorageM2MProtocolError, match="dimension"):
+        storage_m2m.parse_m2m_response(payload, expected_asset_ref=ASSET)
+
+
+def test_a_lossy_element_may_be_served_exact_without_loss() -> None:
+    payload = _payload()
+    row, = _rows(payload, "storage.pack.current")
+    row.update(outcome="exact", loss=[])
+    assert len(storage_m2m.parse_m2m_response(payload, expected_asset_ref=ASSET).facts) == len(FACTS)
+
+
+@pytest.mark.parametrize("fact_id, change", [
+    ("storage.state.soc", {"outcome": "transformed", "loss": [{"kind": "policy", "source_items": ["native.example.item"], "description": "loss"}]}),
+    ("storage.state.soc", {"outcome": "unknown"}),
+    ("storage.state.soc", {"outcome": "withheld", "source_keys": [], "reason": "unsupported_or_withheld"}),
+])
+def test_projection_accepts_only_the_battery_outcomes(fact_id, change) -> None:
+    payload = _payload()
+    row, = _rows(payload, fact_id)
+    row.update(change)
+    with pytest.raises(storage_m2m.StorageM2MProtocolError):
+        storage_m2m.parse_m2m_response(payload, expected_asset_ref=ASSET)
+
+
+def test_a_degraded_reading_keeps_its_accounting_and_is_not_published() -> None:
+    payload = _payload()
+    payload["data"]["semantic_storage_current"]["evaluation"]["facts"][0]["effective_availability"] = "degraded"
+    facts = storage_m2m.parse_m2m_response(payload, expected_asset_ref=ASSET).facts
+    assert [fact.fact_id for fact in facts] == [definition[0] for definition in FACTS[1:]]
+
+
+# Recorded reply: helianthus-gateway pull request 2003,
+# TestRecordedCurrentsAreTheDriverHostReplies.
 def test_the_served_reply_keeps_the_existing_display_values_and_units() -> None:
     path = Path(__file__).parent / "fixtures" / "gateway_m2m_storage_si.json"
     payload = json.loads(path.read_text(encoding="utf-8"))
@@ -452,3 +522,45 @@ def test_each_identity_field_changes_the_unique_id(field) -> None:
     changed = {"entry": ("entry-2", *base[1:]), "element": (base[0], "storage.pack.voltage", base[2]),
                "pack": (*base[:2], ("pack", "resource:other"))}[field]
     assert storage_m2m.build_storage_unique_id(*changed) != storage_m2m.build_storage_unique_id(*base)
+
+
+def _add_second_source(payload):
+    """Bind the pack voltage to a second source of the same battery."""
+    snapshot = payload["data"]["semantic_storage_current"]["snapshot"]
+    source = deepcopy(snapshot["sources"][0]) | {"source_id": "source:second", "source_epoch_id": "epoch:second"}
+    binding = deepcopy(snapshot["bindings"][0]) | {
+        "binding_id": "binding:second", "source_id": "source:second",
+        "source_epoch_id": "epoch:second", "driver_generation": "7"}
+    link = deepcopy(snapshot["identity_links"][0]) | {"binding_id": "binding:second"}
+    snapshot["sources"].append(source)
+    snapshot["bindings"].append(binding)
+    snapshot["identity_links"].append(link)
+    candidate = snapshot["facts"][1]["candidates"][0]
+    candidate.update(binding_id="binding:second", source_epoch_id="epoch:second", driver_generation="7")
+    candidate["origin"].update(source_id="source:second", source_epoch_id="epoch:second", binding_id="binding:second")
+    return snapshot
+
+
+def test_a_battery_with_two_sources_publishes_the_facts_of_both() -> None:
+    payload = _payload()
+    _add_second_source(payload)
+    snapshot = storage_m2m.parse_m2m_response(payload, expected_asset_ref=ASSET)
+    assert [fact.fact_id for fact in snapshot.facts] == [definition[0] for definition in FACTS]
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda snapshot: snapshot["sources"].pop(),
+    lambda snapshot: snapshot["bindings"].pop(),
+    lambda snapshot: snapshot["identity_links"].pop(),
+    lambda snapshot: snapshot["sources"][1].update(state="retired"),
+    lambda snapshot: snapshot["bindings"][1].update(state="retired"),
+    lambda snapshot: snapshot["identity_links"][1].update(state="candidate"),
+    lambda snapshot: snapshot["identity_links"][1].update(resource="resource:absent"),
+    lambda snapshot: snapshot["facts"][1]["candidates"][0].update(driver_generation="1"),
+    lambda snapshot: snapshot["facts"][1]["candidates"][0]["origin"].update(source_id="source:growatt-bms-a"),
+])
+def test_a_shown_battery_fact_needs_a_qualified_binding_among_several(mutate) -> None:
+    payload = _payload()
+    mutate(_add_second_source(payload))
+    with pytest.raises(storage_m2m.StorageM2MProtocolError):
+        storage_m2m.parse_m2m_response(payload, expected_asset_ref=ASSET)

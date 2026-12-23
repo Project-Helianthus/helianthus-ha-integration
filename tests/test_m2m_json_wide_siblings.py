@@ -105,14 +105,13 @@ def test_pv_client_accepts_existing_schema_with_wide_context(form):
     value = pv_payload_fixture._payload()
     current = value["data"]["semantic_pv_current"]
     # Context is already accepted by this client as an open mapping. Keep all
-    # fact, selection and projection bindings from the established fixture.
+    # fact and projection bindings from the established fixture.
     current["evaluation"]["context"] = {
         f"synthetic_{index}": item
         for index, item in enumerate(_wide_siblings(form))
     }
     digest = "sha256:" + hashlib.sha256(b"u05 synthetic response").hexdigest()
     current["evaluation"]["evaluation_digest"] = digest
-    current["selections"][0]["evaluation_digest"] = digest
     current["snapshot"]["facts"][0]["candidates"][0]["origin"]["evidence"][0]["digest"] = digest
     raw = _encode_json(value)
     json.loads(raw)  # Not the semantic acceptance oracle: the real client is.

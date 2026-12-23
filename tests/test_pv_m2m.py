@@ -29,13 +29,36 @@ def _key(fact="pv.energy.generated", dimension="pv.dimension.system", value="sys
 def _candidate(fact="pv.energy.generated", dimension="pv.dimension.system", value="system", *, coefficient="324259173170675748", exponent=3, unit="unit.joule"):
     key = _key(fact, dimension, value)
     return {"asset_id":"pv-asset-01","key":key,"candidates":[{"candidate_id":"candidate:one","key":deepcopy(key),"value":{"kind":"quantity","quantity":{"number":{"coefficient":coefficient,"exponent10":exponent},"unit":unit}},"quality":{"assertion":"observed","qualification":"qualified","promotion":"promoted","validity":"good","availability":"available","freshness":"fresh","reasons":[]},"times":{},"freshness_policy":{"policy_id":"pv.accumulator.v1","version":"1.0.0","fresh_for_ns":"1","retain_for_ns":"2","max_wall_uncertainty_ns":"0"},"origin":{"origin_id":"origin:one","kind":"native_observation","evidence":[{"owner":"test","kind":"test","digest":DIGEST,"contract":"test/v1","access":"public","redaction":"none"}]},"evidence":[{}],"revision":"1"}],"conflicts":[],"revision":"1"}
-def _payload(*, freshness="fresh", availability="available", selected=True):
+PREFIX = "projection.gateway.pv."
+# The fourteen items of the gateway's photovoltaic target, in its order.
+ITEMS = tuple(PREFIX + "inverter." + name for name in (
+    "ac.current.phase_a", "ac.current.phase_b", "ac.current.phase_c", "ac.current.total",
+    "ac.energy_lifetime", "ac.frequency", "ac.power.active", "ac.voltage.phase_a",
+    "ac.voltage.phase_b", "ac.voltage.phase_c", "events.1", "events.2", "operating_state",
+    "temperature.cabinet"))
+ENERGY_ITEM, FREQUENCY_ITEM, POWER_ITEM = (
+    PREFIX + "inverter.ac." + name for name in ("energy_lifetime", "frequency", "power.active"))
+def _account(projection, item, key=None, outcome="exact", loss=(), reason=None):
+    """Replace the disposition of one item; without a source key it is withheld."""
+    row = next(row for row in projection["dispositions"] if row["item_id"] == item)
+    row.pop("reason", None)
+    row.update(outcome=outcome if key else "withheld", source_keys=[deepcopy(key)] if key else [],
+               loss=[{"kind": kind} for kind in loss] if key else [{"kind": "provenance"}])
+    if reason or not key:
+        row["reason"] = reason or "mapping.native_fact_missing"
+def _items():
+    projection = {"requested": [{"item_id": item, "kind": "fact"} for item in ITEMS],
+                  "dispositions": [{"item_id": item, "kind": "fact"} for item in ITEMS]}
+    for item in ITEMS:
+        _account(projection, item)
+    return projection
+def _payload(*, freshness="fresh", availability="available"):
     # Synthetic contract envelope. No served Gateway data is embedded here.
     fact = _candidate(); snapshot = {"contract":"helianthus.semantic.kernel/v1","snapshot_id":"snapshot:one","asset_id":"pv-asset-01","revisions":REVISIONS,"evaluated_at":{},"evaluate_monotonic":{},"sources":[],"bindings":[],"identity_links":[],"facts":[fact],"services":[],"capabilities":[],"fences":[],"cursors":[]}
     evaluation = {"contract":"helianthus.semantic.evaluation/v1","snapshot_id":"snapshot:one","revisions":REVISIONS,"context":{},"facts":[{"candidate_id":"candidate:one","candidate_revision":"1","freshness":freshness,"effective_availability":availability}],"evaluation_digest":DIGEST}
-    selections = [] if not selected else [{"contract":"helianthus.semantic.selection/v1","snapshot_id":"snapshot:one","revisions":REVISIONS,"evaluation_digest":DIGEST,"context":{},"key":_key(),"policy_id":"policy:gateway-pv-single-qualified","policy_version":"1.0.0","selected_candidate":"candidate:one","candidate_revision":"1","presentation_only":True}]
-    projection = {"contract":"helianthus.semantic.projection/v1","manifest":{"target_id":"target:gateway-semantic-pv","target_version":"1.0.0","kernel_version":"helianthus.semantic.kernel/v1","pack_versions":[{"id":"helianthus.pack.pv","version":"1.0.0"}],"mapping_revision":"1"},"snapshot_id":"snapshot:one","revisions":REVISIONS,"requested":[{"item_id":"projection.gateway.pv.inverter.ac.energy_lifetime","kind":"fact"}],"dispositions":[{"kind":"fact","item_id":"projection.gateway.pv.inverter.ac.energy_lifetime","outcome":"transformed","source_keys":[_key()],"loss":[{"kind":"policy"}],"reason":"counter_continuity_unavailable"}]}
-    return {"data":{"semantic_pv_current":{"snapshot":snapshot,"evaluation":evaluation,"selections":selections,"projection":projection}}}
+    projection = {"contract":"helianthus.semantic.projection/v1","manifest":{"target_id":"target:gateway-semantic-pv","target_version":"1.0.0","kernel_version":"helianthus.semantic.kernel/v1","pack_versions":[{"id":"helianthus.pack.pv","version":"1.0.0"}],"mapping_revision":"1"},"snapshot_id":"snapshot:one","revisions":REVISIONS,**_items()}
+    _account(projection, ENERGY_ITEM, _key(), "transformed", ("policy",), "counter_continuity_unavailable")
+    return {"data":{"semantic_pv_current":{"snapshot":snapshot,"evaluation":evaluation,"selections":[],"projection":projection}}}
 
 def _quantity(payload):
     current = payload["data"]["semantic_pv_current"]
@@ -83,15 +106,8 @@ def _temperature_payload(unit="unit.kelvin"):
     fact["key"] = key
     candidate["key"] = deepcopy(key)
     candidate["freshness_policy"]["policy_id"] = "pv.telemetry.fast.v1"
-    current["selections"][0]["key"] = deepcopy(key)
-    projection = current["projection"]
-    projection["requested"][0]["item_id"] = "projection.gateway.pv.inverter.temperature.cabinet"
-    projection["dispositions"][0].update(
-        item_id="projection.gateway.pv.inverter.temperature.cabinet",
-        source_keys=[deepcopy(key)],
-        loss=[{"kind": "provenance"}],
-        reason="provenance: cabinet sensor specificity reduced to inverter",
-    )
+    _account(current["projection"], ENERGY_ITEM)
+    _account(current["projection"], PREFIX + "inverter.temperature.cabinet", key, "transformed", ("provenance",))
     _quantity(payload).update(
         unit=unit,
         number={"coefficient": "28915123456789012345", "exponent10": -17},
@@ -131,19 +147,49 @@ def test_non_energy_publishes_when_energy_is_validly_withheld() -> None:
     fact["key"] = key; candidate = fact["candidates"][0]; candidate["key"] = deepcopy(key)
     candidate["value"] = {"kind":"quantity","quantity":{"number":{"coefficient":"50","exponent10":0},"unit":"unit.hertz"}}
     candidate["freshness_policy"] = {"policy_id":"pv.telemetry.fast.v1","version":"1.0.0","fresh_for_ns":"1","retain_for_ns":"2","max_wall_uncertainty_ns":"0"}
-    current["selections"][0]["key"] = deepcopy(key)
-    projection = current["projection"]; projection["requested"][0] = {"item_id":"projection.gateway.pv.inverter.ac.frequency","kind":"fact"}
-    projection["dispositions"][0] = {"kind":"fact","item_id":"projection.gateway.pv.inverter.ac.frequency","outcome":"exact","source_keys":[deepcopy(key)],"loss":[]}
-    projection["requested"].append({"item_id":"projection.gateway.pv.inverter.ac.energy_lifetime","kind":"fact"})
-    projection["dispositions"].append({"kind":"fact","item_id":"projection.gateway.pv.inverter.ac.energy_lifetime","outcome":"withheld","source_keys":[],"loss":[],"reason":"mapping.native_fact_missing"})
+    _account(current["projection"], ENERGY_ITEM)
+    _account(current["projection"], FREQUENCY_ITEM, key)
     snapshot = pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01")
     assert [fact.fact_id for fact in snapshot.facts] == ["pv.ac.frequency"]
-def test_parser_preserves_stale_value_without_presentation_selection() -> None:
-    snapshot = pv_m2m.parse_m2m_response(_payload(freshness="stale", selected=False), expected_asset_ref="pv-asset-01")
+def test_parser_preserves_stale_value() -> None:
+    snapshot = pv_m2m.parse_m2m_response(_payload(freshness="stale"), expected_asset_ref="pv-asset-01")
     assert snapshot.facts[0].freshness == "STALE" and snapshot.facts[0].availability == "AVAILABLE"
-def test_parser_rejects_fresh_available_fact_without_selection() -> None:
+def test_parser_rejects_the_reply_with_selections_of_the_removed_runtime() -> None:
+    payload = _payload()
+    payload["data"]["semantic_pv_current"]["selections"] = [{}]
     with pytest.raises(pv_m2m.PVM2MProtocolError, match="selection"):
-        pv_m2m.parse_m2m_response(_payload(selected=False), expected_asset_ref="pv-asset-01")
+        pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01")
+@pytest.mark.parametrize("mutate, match", [
+    (lambda projection: (projection["requested"].pop(), projection["dispositions"].pop()), "projection request"),
+    (lambda projection: (projection["requested"][0].update(item_id="other"), projection["dispositions"][0].update(item_id="other")), "projection request"),
+    (lambda projection: projection["dispositions"][0].update(outcome="unknown"), "projection outcome"),
+    (lambda projection: projection["dispositions"][0].update(source_keys=[_key()]), "projection outcome"),
+    (lambda projection: projection["dispositions"][4].update(source_keys=[]), "projection outcome"),
+])
+def test_parser_accepts_only_the_fourteen_items_and_three_outcomes(mutate, match) -> None:
+    payload = _payload()
+    mutate(payload["data"]["semantic_pv_current"]["projection"])
+    with pytest.raises(pv_m2m.PVM2MProtocolError, match=match):
+        pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01")
+def _state_payload(reason):
+    payload = _payload()
+    current = payload["data"]["semantic_pv_current"]
+    fact = current["snapshot"]["facts"][0]
+    key = _key("pv.status.operating", "pv.dimension.inverter", "inverter")
+    candidate = fact["candidates"][0]
+    fact["key"] = key
+    candidate["key"] = deepcopy(key)
+    candidate["value"] = {"kind":"symbol","symbol":{"namespace":"pv.status.operating","token":"idle","known":True}}
+    candidate["freshness_policy"]["policy_id"] = "pv.status.v1"
+    _account(current["projection"], ENERGY_ITEM)
+    _account(current["projection"], PREFIX + "inverter.operating_state", reason=reason)
+    return payload
+def test_a_state_that_the_target_withholds_is_not_published() -> None:
+    snapshot = pv_m2m.parse_m2m_response(_state_payload("mapping.symbol_unavailable"), expected_asset_ref="pv-asset-01")
+    assert snapshot.facts == ()
+def test_a_state_withheld_for_another_reason_needs_its_accounting() -> None:
+    with pytest.raises(pv_m2m.PVM2MProtocolError, match="accounting"):
+        pv_m2m.parse_m2m_response(_state_payload("mapping.native_fact_missing"), expected_asset_ref="pv-asset-01")
 def test_parser_rejects_inner_fact_asset_mismatch() -> None:
     payload = _payload(); payload["data"]["semantic_pv_current"]["snapshot"]["facts"][0]["asset_id"] = "pv-asset-other"
     with pytest.raises(pv_m2m.PVM2MProtocolError, match="asset"):
@@ -165,18 +211,18 @@ def test_energy_subject_must_be_a_current_pv_system_of_the_reply() -> None:
             pv_m2m.parse_m2m_response(_graph(_payload(), *records), expected_asset_ref="pv-asset-01")
 @pytest.mark.parametrize("mutate", [
     lambda payload: payload["data"]["semantic_pv_current"]["projection"].update({"requested":[]}),
-    lambda payload: payload["data"]["semantic_pv_current"]["projection"]["dispositions"][0].update({"source_keys":[_key("pv.ac.frequency", "pv.dimension.inverter", "inverter")]}),
+    lambda payload: payload["data"]["semantic_pv_current"]["projection"]["dispositions"][4].update({"source_keys":[_key("pv.ac.frequency", "pv.dimension.inverter", "inverter")]}),
 ])
 def test_parser_rejects_unbound_energy_projection_loss(mutate) -> None:
     payload = _payload(); mutate(payload)
     with pytest.raises(pv_m2m.PVM2MProtocolError, match="projection"):
         pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01")
 @pytest.mark.parametrize("mutate", [
-    lambda payload: (payload["data"]["semantic_pv_current"]["projection"]["requested"].append({"item_id":"projection.gateway.pv.inverter.ac.frequency","kind":"fact"}), payload["data"]["semantic_pv_current"]["projection"]["dispositions"].append(deepcopy(payload["data"]["semantic_pv_current"]["projection"]["dispositions"][0]))),
-    lambda payload: (payload["data"]["semantic_pv_current"]["projection"]["requested"].append({"item_id":"projection.gateway.pv.inverter.ac.frequency","kind":"fact"}), payload["data"]["semantic_pv_current"]["projection"]["dispositions"].append(deepcopy(payload["data"]["semantic_pv_current"]["projection"]["dispositions"][0]))),
+    lambda rows: rows.__setitem__(1, deepcopy(rows[0])),
+    lambda rows: rows[1].update(item_id="other"),
 ])
 def test_parser_rejects_duplicate_or_missing_projection_disposition(mutate) -> None:
-    payload = _payload(); mutate(payload)
+    payload = _payload(); mutate(payload["data"]["semantic_pv_current"]["projection"]["dispositions"])
     with pytest.raises(pv_m2m.PVM2MProtocolError, match="disposition"):
         pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01")
 def _row(fact_id="pv.ac.power.active", kind="scope", value="total", resource="inverter-1", unique_id="entry-1|inverter-1|saved"):
@@ -246,16 +292,11 @@ def test_every_supported_descriptor_identity_retains_saved_unique_id() -> None:
     ]
     assert len(rows) == 11
     assert [item.unique_id for item in _load(*rows)] == [row["unique_id"] for row in rows]
-@pytest.mark.parametrize("field, value", [("candidate_revision", "2"), ("key", _key("pv.ac.frequency", "pv.dimension.inverter", "inverter"))])
-def test_parser_rejects_selection_not_bound_to_candidate(field, value) -> None:
-    payload = _payload(); payload["data"]["semantic_pv_current"]["selections"][0][field] = value
-    with pytest.raises(pv_m2m.PVM2MProtocolError, match="selection"):
-        pv_m2m.parse_m2m_response(payload, expected_asset_ref="pv-asset-01")
 @pytest.mark.parametrize("mutate", [
     lambda value: value["data"]["semantic_pv_current"].update({"legacy":True}),
     lambda value: value["data"]["semantic_pv_current"]["snapshot"].update({"asset_id":"other"}),
     lambda value: value["data"]["semantic_pv_current"]["evaluation"].update({"evaluation_digest":"bad"}),
-    lambda value: value["data"]["semantic_pv_current"]["projection"]["dispositions"][0].update({"reason":"other"}),
+    lambda value: value["data"]["semantic_pv_current"]["projection"]["dispositions"][4].update({"reason":"other"}),
 ])
 def test_parser_rejects_contract_drift(mutate) -> None:
     value = _payload(); mutate(value)
@@ -281,6 +322,8 @@ def test_client_uses_exact_fixed_gateway_operation() -> None:
     assert session.kwargs["json"] == {"operationName":"SemanticPVCurrent","query":pv_m2m.SEMANTIC_PV_CURRENT_QUERY,"variables":{"request":{"contract_id":"PUBLIC_GRAPHQL_SEMANTIC_PV_V1","asset_ref":"pv-asset-01"}}}
 
 
+# Recorded reply: helianthus-gateway pull request 2003,
+# TestRecordedCurrentsAreTheDriverHostReplies.
 SERVED = Path(__file__).parent / "fixtures" / "gateway_m2m_pv_si.json"
 
 

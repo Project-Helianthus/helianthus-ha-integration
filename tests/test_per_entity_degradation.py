@@ -259,7 +259,9 @@ def test_bad_value_does_not_skip_pv_energy_projection_accounting():
     payload = _pv_payload()
     current = payload["data"]["semantic_pv_current"]
     del _candidate(payload)["value"]
-    del current["projection"]["dispositions"][0]["reason"]
+    energy, = [row for row in current["projection"]["dispositions"]
+               if row["item_id"].endswith("energy_lifetime")]
+    del energy["reason"]
     with pytest.raises(
         pv_m2m.PVM2MProtocolError, match="counter continuity projection loss"
     ):
