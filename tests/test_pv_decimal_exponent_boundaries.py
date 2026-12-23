@@ -8,6 +8,7 @@ from types import ModuleType
 from unittest.mock import patch
 
 import pytest
+from test_pv_m2m import FREQUENCY_ITEM, _account, _items
 
 
 homeassistant = sys.modules.setdefault("homeassistant", ModuleType("homeassistant"))
@@ -144,10 +145,9 @@ def _public_response():
             "target_id": "target:gateway-semantic-pv", "target_version": "1.0.0",
             "kernel_version": "helianthus.semantic.kernel/v1",
             "pack_versions": [{"id": "helianthus.pack.pv", "version": "1.0.0"}], "mapping_revision": "1"},
-        "requested": [{"item_id": "projection.gateway.pv.inverter.ac.frequency", "kind": "fact"}],
-        "dispositions": [{"kind": "fact", "item_id": "projection.gateway.pv.inverter.ac.frequency", "outcome": "exact",
-                          "source_keys": [deepcopy(key)], "loss": []}],
+        **_items(),
     }
+    _account(projection, FREQUENCY_ITEM, key)
     return {"data": {"semantic_pv_current": {
         "snapshot": snapshot, "evaluation": evaluation, "selections": [], "projection": projection,
     }}}

@@ -57,6 +57,6 @@ def storage_device(entry_id: str, _asset_ref: str, descriptor: StorageM2MDescrip
 
 
 def evse_device(entry_id: str, asset_ref: str, _descriptor: EVSEM2MDescriptor) -> AssetDevice:
-    """The EVSE reply carries no graph resource, so its asset stays the device."""
+    """The configured asset stays the device of the EVSE current limits."""
     return AssetDevice(build_evse_device_identifier(entry_id, asset_ref),
                        "Canonical EVSE Current Limits", "EVSE")

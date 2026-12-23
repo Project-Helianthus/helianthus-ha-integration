@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+import json
+from pathlib import Path
 import sys
 from types import ModuleType
 
@@ -53,15 +55,13 @@ def payload(*, allocated: bool = True) -> dict:
     facts, evidence = [_fact(index, definition) for index, definition in enumerate(definitions)], _evidence()
     dispositions = [{"kind": "fact", "item_id": fact_id, "outcome": "exact", "source_keys": [_key(fact_id, dimension, value)], "loss": []}
                     for fact_id, dimension, value, _amps in definitions]
-    if not allocated:
-        dispositions.append({"kind": "fact", "item_id": "evse.limit.allocated_current", "outcome": "withheld", "reason": "withheld_provisional_expired", "source_keys": [], "loss": [{"kind": "policy", "source_items": ["native.tesla.wc3.provisional_current_limit"], "description": "allocated current withheld: expired"}]})
     snapshot = {"contract": "helianthus.semantic.kernel/v1", "snapshot_id": "snapshot:one", "asset_id": ASSET, "revisions": REVISIONS, "evaluated_at": {}, "evaluate_monotonic": {},
                 "sources": [{"source_id": "source:tesla-wc3-a", "source_epoch_id": "epoch:one", "protocol_id": "modbus_fc100", "profile_id": "tesla.wc3.24_44_3.current_limit", "profile_version": "24.44.3", "registry_evidence": evidence, "started_at": {}, "state": "current", "revision": "1"}],
                 "bindings": [{"binding_id": "binding:one", "asset_id": ASSET, "source_id": "source:tesla-wc3-a", "source_epoch_id": "epoch:one", "driver_generation": "1", "native_resource": evidence, "state": "current", "revision": "1"}],
                 "identity_links": [{"asset_id": ASSET, "binding_id": "binding:one", "state": "qualified", "basis": [evidence], "revision": "1"}],
                 "facts": facts, "services": [], "capabilities": [], "fences": [], "cursors": []}
     evaluation = {"contract": "helianthus.semantic.evaluation/v1", "snapshot_id": "snapshot:one", "revisions": REVISIONS, "context": {}, "facts": [{"candidate_id": item["candidates"][0]["candidate_id"], "candidate_revision": "1", "freshness": "fresh", "effective_availability": "available"} for item in facts], "evaluation_digest": DIGEST}
-    projection = {"contract": "helianthus.semantic.projection/v1", "manifest": {"target_id": "target:gateway-semantic-evse", "target_version": "1.0.0", "kernel_version": "helianthus.semantic.kernel/v1", "pack_versions": [{"id": "helianthus.pack.evse", "version": "1.0.0"}], "mapping_revision": "1"}, "snapshot_id": "snapshot:one", "revisions": REVISIONS, "requested": [{"kind": "fact", "item_id": item[0]} for item in FACTS], "dispositions": dispositions}
+    projection = {"contract": "helianthus.semantic.projection/v1", "manifest": {"target_id": "target:gateway-semantic-evse", "target_version": "1.0.0", "kernel_version": "helianthus.semantic.kernel/v1", "pack_versions": [{"id": "helianthus.pack.evse", "version": "1.0.0"}], "mapping_revision": "1"}, "snapshot_id": "snapshot:one", "revisions": REVISIONS, "requested": [{"kind": "fact", "item_id": item[0]} for item in definitions], "dispositions": dispositions}
     return {"data": {"semantic_evse_current": {"snapshot": snapshot, "evaluation": evaluation, "selections": [], "projection": projection}}}
 
 def add_allocated_connector(value: dict, connector: str, amps: str) -> None:
@@ -157,11 +157,11 @@ def test_duplicate_conflicting_or_malformed_connector_records_fail_closed(mutate
     with pytest.raises(evse_m2m.EVSEM2MProtocolError):
         evse_m2m.parse_m2m_response(value, expected_asset_ref=ASSET)
 
-def test_partial_projection_retains_configured_and_withholds_allocated() -> None:
+def test_reply_without_an_allocated_current_publishes_the_configured_one() -> None:
     snapshot = evse_m2m.parse_m2m_response(payload(allocated=False), expected_asset_ref=ASSET)
     assert [item.fact_id for item in snapshot.facts] == ["evse.limit.configured_current"]
 
-def test_non_tesla_promoted_pack_record_uses_its_own_lifecycle_and_loss_metadata() -> None:
+def test_non_tesla_promoted_pack_record_uses_its_own_lifecycle_metadata() -> None:
     value = payload(allocated=False)
     current = value["data"]["semantic_evse_current"]
     source = current["snapshot"]["sources"][0]
@@ -177,9 +177,6 @@ def test_non_tesla_promoted_pack_record_uses_its_own_lifecycle_and_loss_metadata
         "retain_for_ns": "120000000000",
         "max_wall_uncertainty_ns": "1000000",
     }
-    current["projection"]["dispositions"][1]["loss"][0]["source_items"] = [
-        "native.ocpp.evse.provisional_current_limit"
-    ]
     snapshot = evse_m2m.parse_m2m_response(value, expected_asset_ref=ASSET)
     assert snapshot.facts[0].freshness_policy == "policy:ocpp-public-receipt"
 
@@ -274,3 +271,81 @@ def test_rejected_update_does_not_advance_accepted_coordinator_state() -> None:
     value = evse_m2m.HelianthusEVSEM2MCoordinator(hass=object(), client=Client(), scan_interval=60, entry_id="entry-1", asset_ref=ASSET, descriptors=(), persist_descriptors=persist)
     first, second = asyncio.run(value._async_update_data()), asyncio.run(value._async_update_data())
     assert second.facts == first.facts and second.source_available is False and second.error == "contract_failure"
+
+
+def _other_fact(value: dict, fact_id: str, dimension: str) -> None:
+    """Add an element of the reply that this consumer does not show, with its item."""
+    current = value["data"]["semantic_evse_current"]
+    source = deepcopy(current["snapshot"]["facts"][0])
+    key = _key(fact_id, dimension, "resource:other")
+    candidate = source["candidates"][0]
+    candidate.update(candidate_id="candidate:other", key=deepcopy(key), value={"kind": "time", "time": {}})
+    source["key"] = key
+    current["snapshot"]["facts"].append(source)
+    current["evaluation"]["facts"].append({"candidate_id": "candidate:other", "candidate_revision": "1",
+                                           "freshness": "stale", "effective_availability": "available"})
+    current["projection"]["requested"].append({"kind": "fact", "item_id": fact_id})
+    current["projection"]["dispositions"].append(
+        {"kind": "fact", "item_id": fact_id, "outcome": "exact", "source_keys": [deepcopy(key)], "loss": []})
+
+
+def test_another_element_of_the_reply_is_accounted_but_not_published() -> None:
+    value = payload()
+    _other_fact(value, "evse.limit.allocated_current_expiry", "connector")
+    snapshot = evse_m2m.parse_m2m_response(value, expected_asset_ref=ASSET)
+    assert [fact.fact_id for fact in snapshot.facts] == [item[0] for item in FACTS]
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda projection: projection["dispositions"][0].update(outcome="transformed"),
+    lambda projection: projection["dispositions"][1].update(
+        outcome="withheld", reason="withheld_provisional_expired", source_keys=[], loss=[{}]),
+    lambda projection: (projection["requested"].pop(), projection["dispositions"].pop()),
+    lambda projection: (projection["requested"].append({"kind": "fact", "item_id": "evse.status.connection"}),
+                        projection["dispositions"].append(deepcopy(projection["dispositions"][0]) | {"item_id": "evse.status.connection"})),
+], ids=["transformed", "withheld", "element-left-out", "element-without-fact"])
+def test_projection_accepts_only_exact_items_of_the_replys_elements(mutate) -> None:
+    value = payload()
+    mutate(value["data"]["semantic_evse_current"]["projection"])
+    with pytest.raises(evse_m2m.EVSEM2MProtocolError):
+        evse_m2m.parse_m2m_response(value, expected_asset_ref=ASSET)
+
+
+# Recorded reply: helianthus-gateway pull request 2003,
+# TestRecordedCurrentsAreTheDriverHostReplies.
+SERVED = Path(__file__).parent / "fixtures" / "gateway_m2m_evse.json"
+
+
+def test_the_served_reply_gives_the_allocated_current_and_no_configured_current() -> None:
+    value = json.loads(SERVED.read_text(encoding="utf-8"))
+    current = value["data"]["semantic_evse_current"]
+    snapshot = evse_m2m.parse_m2m_response(value, expected_asset_ref=current["snapshot"]["asset_id"])
+    fact, = snapshot.facts
+    connector, = [item["resource_id"] for item in current["snapshot"]["resources"] if item["kind"] == "resource.connector"]
+    assert (fact.fact_id, fact.dimension, fact.value, fact.unit) == (
+        "evse.limit.allocated_current", ("connector", connector), 12, "A")
+    assert (fact.availability, fact.freshness) == ("AVAILABLE", "FRESH")
+
+
+def test_a_known_configured_current_is_unavailable_when_the_reply_holds_none() -> None:
+    from test_sensor import sensor_platform
+
+    value = json.loads(SERVED.read_text(encoding="utf-8"))
+    asset = value["data"]["semantic_evse_current"]["snapshot"]["asset_id"]
+    descriptor = evse_m2m.EVSEM2MDescriptor("evse.limit.configured_current", ("evse", "evse-a"), "entry-1-evse-configured")
+
+    class Client:
+        async def async_current_snapshot(self):
+            return evse_m2m.parse_m2m_response(value, expected_asset_ref=asset)
+
+    async def persist(_descriptors):
+        return None
+
+    coordinator = evse_m2m.HelianthusEVSEM2MCoordinator(
+        hass=object(), client=Client(), scan_interval=60, entry_id="entry-1",
+        asset_ref=asset, descriptors=(descriptor,), persist_descriptors=persist)
+    coordinator.data = asyncio.run(coordinator._async_update_data())
+    assert descriptor in coordinator.data.descriptors and coordinator.data.source_available
+    entity = sensor_platform.HelianthusEVSEM2MSensor(
+        coordinator=coordinator, entry_id="entry-1", asset_ref=asset, descriptor=descriptor, device=None)
+    assert entity.available is False and entity.native_value is None

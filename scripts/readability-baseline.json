@@ -279,12 +279,6 @@
     },
     {
       "path": "custom_components/helianthus/evse_m2m.py",
-      "symbol": "_projection",
-      "rule": "PLR0915",
-      "count": 56
-    },
-    {
-      "path": "custom_components/helianthus/evse_m2m.py",
       "symbol": "_read_bounded_response",
       "rule": "E701",
       "count": 2
@@ -666,12 +660,6 @@
       "symbol": "parse_m2m_response",
       "rule": "E702",
       "count": 3
-    },
-    {
-      "path": "custom_components/helianthus/pv_m2m.py",
-      "symbol": "parse_m2m_response",
-      "rule": "PLR0915",
-      "count": 52
     },
     {
       "path": "custom_components/helianthus/pv_m2m.py",
@@ -1732,12 +1720,6 @@
     {
       "path": "tests/test_pv_m2m.py",
       "symbol": "test_parser_rejects_non_scalar_evaluation_state",
-      "rule": "E702",
-      "count": 1
-    },
-    {
-      "path": "tests/test_pv_m2m.py",
-      "symbol": "test_parser_rejects_selection_not_bound_to_candidate",
       "rule": "E702",
       "count": 1
     },

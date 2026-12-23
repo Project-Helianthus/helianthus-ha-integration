@@ -75,8 +75,14 @@ The PV and storage M2M entities use the same device identifiers. When the graph
 serves the element of such an entity, the entity belongs to the device that the
 equipment composition gives. An entity that Home Assistant added earlier moves
 to that device in the entity registry. The EVSE M2M
-reply contains no graph resource, so the EVSE M2M entities keep the device of
-their configured asset.
+entities keep the device of their configured asset.
+
+Each M2M consumer accepts one reply form. The photovoltaic reply requests the
+fourteen `projection.gateway.pv.*` items, with the outcomes `exact`,
+`transformed` and `withheld`. The battery reply requests element IDs, with the
+same three outcomes; only the operating state can be withheld. The charger reply
+requests element IDs, all `exact`. No reply holds a selection. A consumer shows
+only its own facts; the other elements of the reply have shared sensors.
 
 ## Entity identity
 

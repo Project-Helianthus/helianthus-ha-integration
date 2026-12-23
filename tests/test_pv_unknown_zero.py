@@ -10,7 +10,7 @@ import pytest
 
 # Reuse the existing offline HA stubs and public GraphQL envelope fixtures.
 from test_sensor import sensor_platform
-from test_pv_m2m import _key, _payload
+from test_pv_m2m import ENERGY_ITEM, POWER_ITEM, _account, _key, _payload
 from custom_components.helianthus import pv_m2m
 from custom_components.helianthus.asset_device import pv_device
 
@@ -23,11 +23,7 @@ ASSET = "pv-asset-01"
 def _pv_payload(*, power="73125", energy_joules=("44442", 4), freshness="fresh",
                 availability="available"):
     """Use watts and joules in the synthetic envelope."""
-    payload = _payload(
-        freshness=freshness,
-        availability=availability,
-        selected=(freshness, availability) == ("fresh", "available"),
-    )
+    payload = _payload(freshness=freshness, availability=availability)
     current = payload["data"]["semantic_pv_current"]
     energy_fact = current["snapshot"]["facts"][0]
     coefficient, exponent = energy_joules
@@ -50,16 +46,7 @@ def _pv_payload(*, power="73125", energy_joules=("44442", 4), freshness="fresh",
         "candidate_id": "candidate:power", "candidate_revision": "1",
         "freshness": "fresh", "effective_availability": "available",
     })
-    selection = deepcopy(_payload()["data"]["semantic_pv_current"]["selections"][0])
-    selection.update(key=deepcopy(key), selected_candidate="candidate:power")
-    current["selections"].append(selection)
-    current["projection"]["requested"].append({
-        "item_id": "projection.gateway.pv.inverter.ac.power.active", "kind": "fact",
-    })
-    current["projection"]["dispositions"].append({
-        "kind": "fact", "item_id": "projection.gateway.pv.inverter.ac.power.active", "outcome": "exact",
-        "source_keys": [deepcopy(key)], "loss": [],
-    })
+    _account(current["projection"], POWER_ITEM, key)
     return payload
 
 
@@ -159,10 +146,7 @@ def test_omitted_total_becomes_unknown_without_zero_or_identity_churn():
     current = payload["data"]["semantic_pv_current"]
     current["snapshot"]["facts"].pop(0)
     current["evaluation"]["facts"].pop(0)
-    current["selections"].pop(0)
-    current["projection"]["dispositions"][0].update(
-        outcome="withheld", source_keys=[], loss=[], reason="mapping.native_fact_missing",
-    )
+    _account(current["projection"], ENERGY_ITEM)
     consumer.update(payload)
 
     energy = consumer.entities[ENERGY]

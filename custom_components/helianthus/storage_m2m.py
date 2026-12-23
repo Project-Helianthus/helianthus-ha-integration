@@ -44,8 +44,8 @@ _UINT64_RE = re.compile(r"^(0|[1-9][0-9]*)$")
 _DEFINITION_ID_RE = re.compile(r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$")
 _ASSET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*$")
 
-# The seven accepted facts in the public Storage projection.  The dimension is
-# the served battery-pack resource ID, never a vendor, transport, or register
+# The seven facts that this consumer shows.  The dimension is the served
+# battery-pack resource ID, never a vendor, transport, or register
 # identity.
 _FACTS = {
     "storage.state.soc": ("quantity", "unit.ratio", "%", "exact", None),
@@ -61,6 +61,12 @@ _DISPLAY_CONVERSIONS = {
     "storage.temperature.pack": UnitConversion.KELVIN_POINT_TO_CELSIUS,
 }
 _WITHHELD_OPERATING_REASON = "unsupported_or_withheld"
+_PACK_DIMENSION = "storage.dimension.pack"
+# The other elements of the reply describe the pack or one of its cells.
+_SUBJECT_KINDS = {
+    _PACK_DIMENSION: ("resource.battery_pack", "equipment"),
+    "storage.dimension.cell": ("resource.battery_cell", "component"),
+}
 
 class StorageM2MError(Exception): pass
 class StorageM2MProtocolError(StorageM2MError): pass
@@ -127,8 +133,8 @@ def _loss_source_items(value: object, context: str) -> tuple[str, ...]:
 def _revisions(value: object, context: str) -> tuple[str, ...]:
     item = _map(value, {"semantic", "identity", "facts", "services", "capabilities"}, context, {"structure"})
     return tuple(_text(item[k], f"{context} {k}", 32) for k in ("semantic", "identity", "facts", "services", "capabilities", "structure") if k in item)
-def _packs(value: object) -> frozenset[str]:
-    """Return the current battery packs among the reply's own graph records."""
+def _subjects(value: object) -> dict[str, frozenset[str]]:
+    """Return the current packs and cells among the reply's own graph records."""
     if not isinstance(value, list):
         raise StorageM2MProtocolError("invalid snapshot resources")
     try:
@@ -137,13 +143,16 @@ def _packs(value: object) -> frozenset[str]:
         raise StorageM2MProtocolError("invalid snapshot resource") from exc
     if len({item.resource_id for item in resources}) != len(resources):
         raise StorageM2MProtocolError("duplicate snapshot resource")
-    return frozenset(item.resource_id for item in resources if item.kind == "resource.battery_pack" and item.anchor_class == "equipment" and item.state == "current")
+    return {
+        dimension: frozenset(item.resource_id for item in resources if (item.kind, item.anchor_class) == kind and item.state == "current")
+        for dimension, kind in _SUBJECT_KINDS.items()
+    }
 def _key(value: object, context: str) -> tuple[str, str, str]:
     item = _map(value, {"pack_id", "pack_version", "fact_id", "dimensions"}, context)
     if item["pack_id"] != "helianthus.pack.storage" or item["pack_version"] != "1.1.0" or not isinstance(item["dimensions"], list) or len(item["dimensions"]) != 1: raise StorageM2MProtocolError(f"invalid {context}")
     dimension = _map(item["dimensions"][0], {"id", "value"}, context)
     typed = _map(dimension["value"], {"kind", "text"}, context)
-    if dimension["id"] != "storage.dimension.pack" or typed["kind"] != "text": raise StorageM2MProtocolError(f"invalid {context}")
+    if dimension["id"] not in _SUBJECT_KINDS or typed["kind"] != "text": raise StorageM2MProtocolError(f"invalid {context}")
     return _text(item["fact_id"], context, 96), _text(dimension["id"], context, 96), _asset_ref(typed["text"], context)
 def _value(value: object, kind: str, unit: str, context: str) -> tuple[Decimal | str, str | None, int | None]:
     item = _map(value, {"kind"}, context, {"quantity", "symbol"})
@@ -185,14 +194,14 @@ def _origin(value: object, context: str) -> str:
     for evidence in item["evidence"]: _digest(_map(evidence, {"owner", "kind", "digest", "contract", "access", "redaction"}, context)["digest"], context)
     return _text(item["origin_id"], context, 255)
 
-def _candidate(raw: object, index: int, expected_asset_ref: str, packs: frozenset[str], source_identity: tuple[str, str, str, str]) -> tuple[StorageM2MFact | None, str, tuple[str, str, str], str]:
+def _candidate(raw: object, index: int, expected_asset_ref: str, subjects: Mapping[str, frozenset[str]], source_identity: tuple[str, str, str, str]) -> tuple[StorageM2MFact | None, str, tuple[str, str, str], str]:
     context = f"snapshot fact {index}"; envelope = _map(raw, {"asset_id", "key", "candidates", "conflicts", "revision"}, context)
     if envelope["asset_id"] != expected_asset_ref: raise StorageM2MProtocolError(f"invalid {context} asset")
     _text(envelope["revision"], f"{context} revision", 32)
     semantic_key = _key(envelope["key"], context)
-    if semantic_key[2] not in packs:
-        raise StorageM2MProtocolError(f"invalid {context} dimension")
     mapping = _FACTS.get(semantic_key[0])
+    if semantic_key[2] not in subjects[semantic_key[1]] or (mapping is not None and semantic_key[1] != _PACK_DIMENSION):
+        raise StorageM2MProtocolError(f"invalid {context} dimension")
     if not isinstance(envelope["candidates"], list) or len(envelope["candidates"]) != 1 or envelope["conflicts"] != []: raise StorageM2MProtocolError(f"invalid {context}")
     candidate = _map(
         envelope["candidates"][0],
@@ -260,7 +269,7 @@ def _identity(snapshot: Mapping[str, Any], expected_asset_ref: str, packs: froze
         raise StorageM2MProtocolError("invalid storage identity basis")
     _origin({"origin_id": "identity", "kind": "native_observation", "evidence": link["basis"]}, "storage identity basis")
     return source_id, epoch_id, binding_id, driver_generation
-def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], published: set[tuple[str, str, str]]) -> None:
+def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], keys: set[tuple[str, str, str]], published: set[tuple[str, str, str]]) -> None:
     item = _map(value, {"contract", "manifest", "snapshot_id", "revisions", "requested", "dispositions"}, "projection")
     if item["contract"] != "helianthus.semantic.projection/v1" or item["snapshot_id"] != snapshot_id or _revisions(item["revisions"], "projection revisions") != revisions: raise StorageM2MProtocolError("invalid projection binding")
     manifest = _map(item["manifest"], {"target_id", "target_version", "kernel_version", "pack_versions", "mapping_revision"}, "projection manifest")
@@ -272,10 +281,8 @@ def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], pub
         pair = (_text(request["kind"], "projection request kind", 96), _text(request["item_id"], "projection request item", 96))
         if pair in requested: raise StorageM2MProtocolError("duplicate projection request")
         requested.add(pair)
-    expected = {("fact", fact_id) for fact_id in _FACTS}
-    if requested != expected:
-        raise StorageM2MProtocolError("unexpected storage projection request")
     dispositions = set(); accounted = set()
+    withheld = set()
     for raw in item["dispositions"]:
         disposition = _map(raw, {"kind", "item_id", "outcome", "source_keys", "loss"}, "projection disposition", {"reason"})
         pair = (_text(disposition["kind"], "projection disposition kind", 96), _text(disposition["item_id"], "projection disposition item", 96))
@@ -283,40 +290,41 @@ def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], pub
         if pair not in requested: raise StorageM2MProtocolError("unrequested projection disposition")
         dispositions.add(pair)
         fact_id = pair[1]
-        if pair[0] != "fact" or fact_id not in _FACTS:
+        if pair[0] != "fact":
             raise StorageM2MProtocolError("invalid storage projection disposition")
-        if isinstance(disposition["source_keys"], list) and len(disposition["source_keys"]) == 1:
-            key = _key(disposition["source_keys"][0], "projection source")
-            if key[0] != fact_id:
-                raise StorageM2MProtocolError("invalid projection source")
-            losses = disposition["loss"]
-            if not isinstance(losses, list) or len(losses) > M2M_MAX_FACTS: raise StorageM2MProtocolError("invalid projection loss")
-            _kind, _unit, _ha_unit, outcome, loss_kind = _FACTS[fact_id]
-            if disposition["outcome"] != outcome or key not in published:
-                raise StorageM2MProtocolError("invalid projection outcome")
-            if loss_kind is None:
-                if losses != []:
-                    raise StorageM2MProtocolError("unexpected projection loss")
-            else:
-                if len(losses) != 1:
-                    raise StorageM2MProtocolError("missing projection loss")
-                loss = _map(losses[0], {"kind", "source_items", "description"}, "projection loss", {"reversible"})
-                if loss["kind"] != loss_kind:
-                    raise StorageM2MProtocolError("invalid projection loss")
-                _loss_source_items(loss["source_items"], "projection loss source items")
-            accounted.add(key)
-        elif fact_id == "storage.status.operating":
-            loss = disposition["loss"]
-            if disposition["outcome"] != "withheld" or disposition.get("reason") != _WITHHELD_OPERATING_REASON or disposition["source_keys"] != [] or not isinstance(loss, list) or len(loss) != 1:
+        outcome, source_keys, losses = disposition["outcome"], disposition["source_keys"], disposition["loss"]
+        if not isinstance(losses, list) or len(losses) > M2M_MAX_FACTS: raise StorageM2MProtocolError("invalid projection loss")
+        if outcome == "withheld":
+            if fact_id != "storage.status.operating" or disposition.get("reason") != _WITHHELD_OPERATING_REASON or source_keys != [] or len(losses) != 1:
                 raise StorageM2MProtocolError("invalid operating withdrawal")
-            detail = _map(loss[0], {"kind", "source_items", "description"}, "operating withdrawal loss", {"reversible"})
+            detail = _map(losses[0], {"kind", "source_items", "description"}, "operating withdrawal loss", {"reversible"})
             if detail["kind"] != "symbol":
                 raise StorageM2MProtocolError("invalid operating withdrawal loss")
             _loss_source_items(detail["source_items"], "operating withdrawal source items")
-        else:
+            withheld.add(fact_id)
+            continue
+        if not isinstance(source_keys, list) or not source_keys:
             raise StorageM2MProtocolError("invalid projection source")
+        sources = {_key(source, "projection source") for source in source_keys}
+        if len(sources) != len(source_keys) or not sources <= keys or any(key[0] != fact_id for key in sources):
+            raise StorageM2MProtocolError("invalid projection source")
+        if outcome == "exact":
+            if losses != []:
+                raise StorageM2MProtocolError("unexpected projection loss")
+        elif outcome == "transformed" and fact_id in _FACTS and _FACTS[fact_id][3] == "transformed":
+            if len(losses) != 1:
+                raise StorageM2MProtocolError("missing projection loss")
+            loss = _map(losses[0], {"kind", "source_items", "description"}, "projection loss", {"reversible"})
+            if loss["kind"] != _FACTS[fact_id][4]:
+                raise StorageM2MProtocolError("invalid projection loss")
+            _loss_source_items(loss["source_items"], "projection loss source items")
+        else:
+            raise StorageM2MProtocolError("invalid projection outcome")
+        accounted.update(sources)
     if dispositions != requested: raise StorageM2MProtocolError("incomplete projection disposition")
-    if accounted != published: raise StorageM2MProtocolError("missing projection accounting for published fact")
+    if {fact_id for _, fact_id in requested} != {key[0] for key in keys} | withheld:
+        raise StorageM2MProtocolError("unexpected storage projection request")
+    if not published <= accounted: raise StorageM2MProtocolError("missing projection accounting for published fact")
 
 def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> StorageM2MSnapshot:
     expected_asset_ref = _asset_ref(expected_asset_ref, "asset reference")
@@ -326,9 +334,9 @@ def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> StorageM2
     snapshot = _map(current["snapshot"], {"contract", "snapshot_id", "asset_id", "revisions", "evaluated_at", "evaluate_monotonic", "sources", "bindings", "identity_links", "facts", "services", "capabilities", "fences", "cursors", "resources"}, "snapshot", {"retained_observations", "relations", "relation_absences"})
     if snapshot["contract"] != "helianthus.semantic.kernel/v1" or snapshot["asset_id"] != expected_asset_ref or not isinstance(snapshot["facts"], list) or len(snapshot["facts"]) > M2M_MAX_FACTS: raise StorageM2MProtocolError("invalid snapshot")
     snapshot_id, revisions = _text(snapshot["snapshot_id"], "snapshot id", 255), _revisions(snapshot["revisions"], "snapshot revisions")
-    packs = _packs(snapshot["resources"])
-    source_identity = _identity(snapshot, expected_asset_ref, packs)
-    candidates = [_candidate(raw, index, expected_asset_ref, packs, source_identity) for index, raw in enumerate(snapshot["facts"])]
+    subjects = _subjects(snapshot["resources"])
+    source_identity = _identity(snapshot, expected_asset_ref, subjects[_PACK_DIMENSION])
+    candidates = [_candidate(raw, index, expected_asset_ref, subjects, source_identity) for index, raw in enumerate(snapshot["facts"])]
     if len({key for _, _, key, _ in candidates}) != len(candidates): raise StorageM2MProtocolError("duplicate semantic fact key")
     bindings = {candidate_id: (key, revision) for _, candidate_id, key, revision in candidates}
     ids = set(bindings)
@@ -344,7 +352,7 @@ def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> StorageM2
         states[cid] = (freshness, availability)
     if set(states) != ids or current["selections"] != []: raise StorageM2MProtocolError("unexpected storage selection")
     facts: list[StorageM2MFact] = []; published = set()
-    for fact, cid, semantic_key, _ in candidates:
+    for fact, cid, semantic_key, _ in (row for row in candidates if row[2][0] in _FACTS):
         if fact is None:
             raise StorageM2MProtocolError("unsupported storage fact")
         freshness, availability = states[cid]
@@ -362,7 +370,7 @@ def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> StorageM2
             )
         )
     if len({fact.key for fact in facts}) != len(facts): raise StorageM2MProtocolError("duplicate mapped fact")
-    _projection(current["projection"], snapshot_id, revisions, published)
+    _projection(current["projection"], snapshot_id, revisions, {key for _, _, key, _ in candidates}, published)
     return StorageM2MSnapshot(expected_asset_ref, snapshot_id, revisions, digest, tuple(facts))
 
 def _reject_duplicate_pairs(pairs: Sequence[tuple[str, Any]]) -> dict[str, Any]:
