@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A charger that reports one total power has a power sensor in watts with the
+  device class power and the state class measurement, visible by default. It
+  shows no value while the charger states none. The per-phase power sensors do
+  not change. A sensor of this element that an installation already has gains
+  the class and the statistics, and keeps its unique ID, unit and registry
+  visibility.
+
 - Heating values that come only from the semantic graph have their Home
   Assistant device class and state class, and the ordinary ones are visible.
   Every shared sensor of an element on the diagnostic plane, in all device
