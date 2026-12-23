@@ -121,6 +121,9 @@ def _obsolete_registry(harness):
         removed.add(f"{ENTRY}-retired-{domain}")
         add(ENTRY, f"other-{ENTRY}-{domain}", domain=domain, platform="other_domain")
         kept.add(f"other-{ENTRY}-{domain}")
+    # A setting switch of a shared device has the ID of a semantic resource.
+    add(ENTRY, f"{ENTRY}|resource%3Ainverter|pv.operation.set_active_power_limit", domain="switch")
+    kept.add(f"{ENTRY}|resource%3Ainverter|pv.operation.set_active_power_limit")
     add(ENTRY, f"{ENTRY}-cylinder-0-number-max_setpoint", domain="number")
     removed.add(f"{ENTRY}-cylinder-0-number-max_setpoint")
     add(ENTRY, f"{ENTRY}-cylinder-0-number-max_setpoint_c", domain="sensor")
@@ -156,8 +159,9 @@ def test_trusted_cleanup_removes_obsolete_entities_and_devices_and_keeps_the_res
     missing bus device; a schedule calendar of the
     index-based zone form. Removed devices: the retired boiler sub-device, the
     missing bus device, a zone device and the merged radio slot, each without
-    entities. The null repair-code sensor, rows of another platform, a device
-    that still has an entity and the lookalike unique IDs stay.
+    entities. The null repair-code sensor, a setting switch of a shared device,
+    rows of another platform, a device that still has an entity and the
+    lookalike unique IDs stay.
     """
     removed, kept, retired, survivors = _obsolete_registry(harness)
     harness.data.update(trusted_data(

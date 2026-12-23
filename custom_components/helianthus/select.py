@@ -15,6 +15,8 @@ from .coordinator_ebusreg import call_ebus_method
 from .device_ids import circuit_display_name, circuit_identifier
 from .entity_updates import async_write_entity_state_if_enabled
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
+from .semantic_operations import symbol_value
+from .semantic_setting_entities import SettingControl, setup_semantic_settings
 
 if TYPE_CHECKING:
     from .entry_runtime import HelianthusConfigEntry
@@ -29,6 +31,15 @@ mutation SetCircuitConfig($key: member_key_input!, $input: String) {
 """
 
 _OPTIONS = ["off", "modulating", "thermostat"]
+
+# Names of the settings of shared devices, by operation; another operation takes
+# the name of its argument.
+_SEMANTIC_SETTING_SELECT_FIELDS = (
+    ("storage_operation_set_control_mode", "Control mode {component}"),
+    # Two operations of one argument, which its name alone does not tell apart.
+    ("thermal_dhw_operation_start_one_time_overrun", "Start one-time hot water overrun"),
+    ("thermal_dhw_operation_stop_one_time_overrun", "Stop one-time hot water overrun"),
+)
 
 
 def _parse_circuit_index(value: object | None) -> int | None:
@@ -55,6 +66,7 @@ async def async_setup_entry(
     manufacturer = data.identities.regulator_manufacturer or "Helianthus"
     client = data.connection.client
     status_coordinator = data.coordinators.status_coordinator
+    setup_semantic_settings(hass, data, entry.entry_id, "select", HelianthusSettingSelect, async_add_entities)
     if coordinator is None or not coordinator.data:
         async_add_entities([])
         return
@@ -196,3 +208,24 @@ class HelianthusCircuitRoomTempControlSelect(CoordinatorEntity, SelectEntity):
             error = str(result.get("error") or "")
         message = error or "unknown error"
         raise HomeAssistantError(f"Helianthus write failed: {message}")
+
+
+class HelianthusSettingSelect(SettingControl, SelectEntity):
+    """One symbol setting of a shared device; its options are the declared symbols."""
+
+    def __init__(self, discovery, setting, device, component) -> None:
+        super().__init__(discovery, setting, device, component, dict(_SEMANTIC_SETTING_SELECT_FIELDS))
+
+    @property
+    def options(self) -> list[str]:
+        return [symbol.token for symbol in self._setting.symbols]
+
+    @property
+    def current_option(self) -> str | None:
+        return self.reported()
+
+    async def async_select_option(self, option: str) -> None:
+        symbol = next((item for item in self._setting.symbols if item.token == option), None)
+        if symbol is None:
+            raise HomeAssistantError(f"Unsupported option {option!r}")
+        await self.async_send(symbol_value(symbol.namespace, symbol.token))

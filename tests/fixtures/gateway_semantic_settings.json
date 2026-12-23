@@ -1,0 +1,46 @@
+{
+  "note": "Synthetic reply of one asset with a battery, an inverter with its PV system and a charger, in the shape of the recorded gateway schema and element catalog. The limits under drivers are synthetic method limits of two driver instances. No physical installation is its source.",
+  "asset_id": "asset:plant",
+  "resources": [
+    {"id": "resource:battery", "kind": "resource.battery_pack", "anchor": "equipment"},
+    {"id": "resource:battery-interface", "kind": "resource.storage_interface", "anchor": "component", "parent": "resource:battery", "slot": "interface"},
+    {"id": "resource:inverter", "kind": "resource.inverter", "anchor": "equipment"},
+    {"id": "resource:pv-system", "kind": "resource.pv_system", "anchor": "function"},
+    {"id": "resource:charger", "kind": "resource.charging_station", "anchor": "equipment"},
+    {"id": "resource:evse", "kind": "resource.evse", "anchor": "component", "parent": "resource:charger", "slot": "evse"},
+    {"id": "resource:connector", "kind": "resource.connector", "anchor": "component", "parent": "resource:evse", "slot": "connector"}
+  ],
+  "facts": [
+    {"resource": "resource:battery-interface", "element": "storage.limit.charge_power", "pack": "storage", "dimension": "storage.dimension.interface", "quantity": {"unit": "unit.watt", "number": {"coefficient": "3", "exponent10": 3}}},
+    {"resource": "resource:battery-interface", "element": "storage.limit.discharge_power", "pack": "storage", "dimension": "storage.dimension.interface", "quantity": {"unit": "unit.watt", "number": {"coefficient": "25", "exponent10": 2}}},
+    {"resource": "resource:battery-interface", "element": "storage.configuration.control_mode", "pack": "storage", "dimension": "storage.dimension.interface", "symbol": "auto"},
+    {"resource": "resource:inverter", "element": "pv.limit.active_power", "pack": "pv", "dimension": "pv.dimension.inverter", "quantity": {"unit": "unit.watt", "number": {"coefficient": "4", "exponent10": 3}}},
+    {"resource": "resource:inverter", "element": "energy.grid.local_generation_available", "pack": "energy_management", "dimension": "energy.dimension.subject", "boolean": true},
+    {"resource": "resource:pv-system", "element": "pv.limit.export_power", "pack": "pv", "dimension": "pv.dimension.system", "quantity": {"unit": "unit.watt", "number": {"coefficient": "1", "exponent10": 3}}},
+    {"resource": "resource:evse", "element": "evse.limit.configured_current", "pack": "evse", "dimension": "evse.dimension.evse", "quantity": {"unit": "unit.ampere", "number": {"coefficient": "16", "exponent10": 0}}},
+    {"resource": "resource:connector", "element": "evse.limit.allocated_current", "pack": "evse", "dimension": "evse.dimension.connector", "quantity": {"unit": "unit.ampere", "number": {"coefficient": "1", "exponent10": 1}}},
+    {"resource": "resource:charger", "element": "energy.limit.consumption_active_power", "pack": "energy_management", "dimension": "energy.dimension.subject", "quantity": {"unit": "unit.watt", "number": {"coefficient": "7", "exponent10": 3}}}
+  ],
+  "capabilities": [
+    {"resource": "resource:battery-interface", "pack": "storage", "service": "storage.service.interface", "capability": "storage.capability.set_charge_limit"},
+    {"resource": "resource:battery-interface", "pack": "storage", "service": "storage.service.interface", "capability": "storage.capability.set_discharge_limit"},
+    {"resource": "resource:battery-interface", "pack": "storage", "service": "storage.service.interface", "capability": "storage.capability.set_control_mode"},
+    {"resource": "resource:inverter", "pack": "pv", "service": "pv.service.inverter", "capability": "pv.capability.set_active_power_limit"},
+    {"resource": "resource:pv-system", "pack": "pv", "service": "pv.service.system", "capability": "pv.capability.set_export_limit"},
+    {"resource": "resource:connector", "pack": "evse", "service": "evse.service.connector", "capability": "evse.capability.set_allocated_current"},
+    {"resource": "resource:charger", "pack": "energy_management", "service": "energy.service.subject", "capability": "energy.capability.set_consumption_limit"},
+    {"resource": "resource:inverter", "pack": "energy_management", "service": "energy.service.subject", "capability": "energy.capability.set_local_generation_available"}
+  ],
+  "drivers": {
+    "installations/synthetic/instances/modbusreg/plant": [
+      {"local": "storage.operation.set_charge_limit", "min": ["unit.watt", 0, 0], "max": ["unit.watt", 5, 3], "step": ["unit.watt", 1, 2]},
+      {"local": "storage.operation.set_discharge_limit"},
+      {"local": "pv.operation.set_active_power_limit", "min": ["unit.watt", 0, 0], "max": ["unit.watt", 8, 3]},
+      {"local": "pv.operation.set_export_limit"},
+      {"local": "evse.operation.set_allocated_current"}
+    ],
+    "installations/synthetic/instances/eebusreg/eebus.primary": [
+      {"local": "energy.operation.set_consumption_limit", "min": ["unit.watt", 1, 2], "max": ["unit.watt", 11, 3]}
+    ]
+  }
+}

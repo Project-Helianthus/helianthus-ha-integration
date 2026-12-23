@@ -6,7 +6,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field as dataclass_field, replace
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Any
@@ -231,6 +231,14 @@ class CatalogFieldDeclaration:
 
 
 @dataclass(frozen=True)
+class CatalogOperation:
+    definition: ElementRef
+    argument: ElementRef
+    # The wire value of the argument that ends the setting.
+    release: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
 class CatalogMetadata:
     digest: str
     lens_depths: Mapping[str, int]
@@ -238,6 +246,8 @@ class CatalogMetadata:
     facts: Mapping[ElementRef, CatalogFact]
     operation_arguments: frozenset[ElementRef]
     field_metadata: Mapping[ElementRef, CatalogFieldDeclaration]
+    # Capability -> the operation that it allows.
+    operations: Mapping[ElementRef, CatalogOperation] = dataclass_field(default_factory=dict)
 
     def fact(self, pack_id: str, pack_version: str, element_id: str) -> CatalogFact | None:
         """Resolve a FactKey, which carries no definition version, only when unique."""
@@ -883,10 +893,15 @@ def _catalog_fact(definition, row: dict) -> CatalogFact:
     return CatalogFact(definition, disposition, kind, symbols, dimension, tuple(row["Planes"] or ()))
 
 
-def _catalog_operation(raw: object) -> tuple[ElementRef, ...]:
+def _catalog_operation(
+    definition: ElementRef, raw: object,
+) -> tuple[ElementRef, CatalogOperation, tuple[ElementRef, ...]]:
+    """Return the capability, the operation that it allows and every argument of the operation."""
     operation = _record(raw, {"Argument", "Capability", "EffectRule", "Parameters", "Release"}, "catalog operation")
     params = [] if operation["Parameters"] is None else _array(operation["Parameters"], "catalog operation parameters")
-    return tuple(_element(argument) for argument in (operation["Argument"], *params))
+    arguments = tuple(_element(argument) for argument in (operation["Argument"], *params))
+    release = None if operation["Release"] is None else dict(operation["Release"]["Argument"])
+    return _element(operation["Capability"]), CatalogOperation(definition, arguments[0], release), arguments
 
 
 def _pack_definition(raw: object) -> ElementRef:
@@ -996,6 +1011,7 @@ def decode_catalog_metadata(raw: object) -> CatalogMetadata:
     resource_kinds = {}
     refs = set()
     arguments = set()
+    operations = {}
     for raw_entry in _array(row["entries"], "catalog entries"):
         entry = _catalog_element(raw_entry)
         definition = _element(entry["Ref"])
@@ -1006,7 +1022,8 @@ def decode_catalog_metadata(raw: object) -> CatalogMetadata:
         if kind == "fact":
             facts[definition] = _catalog_fact(definition, entry)
         elif kind == "operation":
-            arguments.update(_catalog_operation(entry["Operation"]))
+            capability, operations[capability], operation_arguments = _catalog_operation(definition, entry["Operation"])
+            arguments.update(operation_arguments)
         elif kind == "resource_kind":
             attributes = _record(entry["ResourceKind"], {"AnchorClass", "InstallationRoot"}, "catalog resource kind")
             resource_kinds[definition.element_id] = _enum(
@@ -1015,7 +1032,7 @@ def decode_catalog_metadata(raw: object) -> CatalogMetadata:
         raise GraphReadError("catalog: undefined operation argument")
     declarations = _catalog_fields(row.get("field_metadata", []), facts, arguments)
     return CatalogMetadata(digest, MappingProxyType(lens_depths), MappingProxyType(resource_kinds), MappingProxyType(facts),
-                           frozenset(arguments), declarations)
+                           frozenset(arguments), declarations, MappingProxyType(operations))
 
 
 async def _read_pages(client: Any, query: str, field: str, variables: dict[str, Any], decode: Any) -> list[Any]:

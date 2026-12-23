@@ -15,6 +15,7 @@ from .const import DOMAIN
 from .coordinator_ebusreg import call_ebus_method
 from .device_ids import circuit_display_name, circuit_identifier, solar_identifier
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
+from .semantic_setting_entities import SettingControl, setup_semantic_settings
 
 _SET_CIRCUIT_CONFIG_MUTATION = """
 mutation SetCircuitConfig($key: member_key_input!, $input: String) {
@@ -26,6 +27,13 @@ mutation SetCircuitConfig($key: member_key_input!, $input: String) {
 """
 
 _FM5_MODE_INTERPRETED = "INTERPRETED"
+
+# Names of the settings of shared devices, by operation; another operation takes
+# the name of its argument. The first two switches release a limit.
+_SEMANTIC_SETTING_SWITCH_FIELDS = (
+    ("pv_operation_set_active_power_limit", "Active power limit enabled"),
+    ("evse_operation_set_allocated_current", "Allocated current limit enabled {component}"),
+)
 
 
 def _parse_circuit_index(value: object | None) -> int | None:
@@ -55,6 +63,7 @@ def _fm5_mode(payload: dict[str, Any] | None) -> str:
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
     async_add_entities([])
+    setup_semantic_settings(hass, entry.runtime_data, entry.entry_id, "switch", _setting_switch, async_add_entities)
 
 
 def _assert_admission_trusted(status_coordinator: object | None) -> None:
@@ -231,3 +240,48 @@ class HelianthusSolarSwitch(CoordinatorEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         raise HomeAssistantError("Helianthus solar switches are read-only in this profile")
+
+
+class HelianthusSettingSwitch(SettingControl, SwitchEntity):
+    """One boolean setting of a shared device."""
+
+    def __init__(self, discovery, setting, device, component) -> None:
+        super().__init__(discovery, setting, device, component, dict(_SEMANTIC_SETTING_SWITCH_FIELDS))
+
+    @property
+    def is_on(self) -> bool | None:
+        value = self.reported()
+        return None if value is None else value == "true"
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.async_send({"kind": "boolean", "boolean": True})
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.async_send({"kind": "boolean", "boolean": False})
+
+
+class HelianthusReleaseSwitch(HelianthusSettingSwitch):
+    """The release of a limit: off ends it, on applies the reported value again.
+
+    No published fact states whether a limit is in force, so the switch is on
+    while the device reports a limit value and unknown otherwise.
+    """
+
+    @property
+    def is_on(self) -> bool | None:
+        return None if self.reported() is None else True
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        value = self.reported()
+        if value is None:
+            raise HomeAssistantError(
+                "Helianthus write not sent: the device reports no limit value; set the number to apply one")
+        await self.async_send(self.wire_quantity(value))
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.async_send(dict(self._setting.release))
+
+
+def _setting_switch(discovery, setting, device, component) -> HelianthusSettingSwitch:
+    switch = HelianthusReleaseSwitch if setting.kind == "quantity" else HelianthusSettingSwitch
+    return switch(discovery, setting, device, component)

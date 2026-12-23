@@ -23,7 +23,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from .admission import update_effective_admission
 from .const import (
@@ -235,7 +235,22 @@ def reconcile_entities(
         parse_identifier_index=_parse_identifier_index,
     )
     reconciler.record_cleanup_evidence(devices)
+    _keep_setting_switches(reconciler, entry.entry_id)
     return EntityReconciliation(admission, reconciler, trigger_reload_times)
+
+
+def _keep_setting_switches(reconciler: object, entry_id: str) -> None:
+    """Keep the rows of the setting switches through the removal of retired switch rows.
+
+    A setting switch has the ID of a semantic resource, which no retired switch had.
+    """
+    rows = getattr(reconciler, "_entry_entities", None)
+    if rows is None:
+        return
+    prefix = quote(entry_id, safe="") + "|"
+    reconciler._entry_entities = lambda: tuple(
+        row for row in rows()
+        if not (getattr(row, "domain", None) == "switch" and str(row.unique_id or "").startswith(prefix)))
 
 
 def radio_device_zone_names(
