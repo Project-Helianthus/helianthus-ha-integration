@@ -16,6 +16,7 @@ is in the [Helianthus docs](https://github.com/Project-Helianthus/helianthus-doc
 | Equipment composition | `semantic_lens` with `lens.equipment_composition` | Gives the devices and the parent of each device. |
 | Other lenses | `semantic_lens`, once for each lens of the catalog | Together with the composition, gives the facts that a lens admits. A lens carries only the facts of its own planes. |
 | Asset detail | `semantic_snapshot` | The facts of the member assets, at most 32 assets in one request. |
+| Native resource names | `ebusreg_view_ebusreg_query` | Only when the listing has a heating resource. Gives the `resource_id` of each native zone, circuit, cylinder, hot-water, system and boiler record; see [Heating](#heating). |
 
 The listing, the catalog and the lenses of one read must name the same cut and
 the same catalog digest. If they do not match, the update fails: the previous
@@ -161,7 +162,8 @@ storage and EVSE M2M entities are visible.
 A shared entity shows a value only when a lens of the cut carries the fact
 fresh, available and without conflict. The detail read alone never admits a
 value. In the detail read, the fact must have one candidate and no conflict,
-and the candidate is qualified, promoted, valid, fresh and available. Its
+and the candidate is promoted, valid, fresh and available, and its
+qualification is `qualified` or `candidate`. Its
 source binding must be current. A shared entity takes its value only from the
 home asset that the listing gives for its resource. When that source loses its
 value, the entity becomes unavailable. It does not show the value of another
@@ -184,6 +186,84 @@ whose first reading has a malformed quality gets its entity later, because the
 quality tells whether the element is promoted. A malformed
 candidate ID, key or revision still fails the document, because the reading
 cannot be joined to its fact.
+
+## Heating
+
+A native eBUS record names its graph resource in its own `resource_id` member.
+This member is the only join. The integration never derives a resource, a parent
+or a join from a zone number, a slot, a group or a list position.
+
+### Heating devices
+
+- The device of a native record keeps its identifiers, name and model, and gains
+  the identifier of the resource. The system record also joins the controller
+  that the anchor of its thermal system names.
+- When an earlier release registered a separate device for that resource, its
+  entities and child devices move to the native device, and the separate device
+  is removed. No entity is removed.
+- The parent of a heating device is the thermal system that groups its resource
+  in `lens.installation_hierarchy`. A resource that no system or more than one
+  system groups gets no parent from the graph, and its device keeps the parent
+  it has.
+- A heating resource without a native record has a device of its own.
+
+### Values
+
+These entities keep their unique ID, unit, device class and state class. They
+show the fact of the joined resource when the graph has one:
+
+| Entity | Fact |
+| --- | --- |
+| Zone thermostat, room temperature | `thermal.measurement.air_temperature` |
+| Zone thermostat, room humidity | `thermal.measurement.humidity` |
+| Circuit flow temperature | `thermal.measurement.circuit_flow_temperature` |
+| Outdoor temperature | `thermal.measurement.outdoor_air_temperature` |
+| System flow temperature | `thermal.measurement.system_flow_temperature` |
+| Hot water, temperature | `thermal.measurement.dhw_temperature` |
+| Hot water, operation mode | `thermal.mode.dhw` |
+| Maintenance | `thermal.status.maintenance` |
+| Hot-water overrun | `thermal.overrun.one_time_dhw` |
+| Boiler flow maximum for heating and for hot water | `thermal.limit.heat_generator_heating_flow_temperature_maximum`, `thermal.limit.heat_generator_dhw_charging_flow_temperature_maximum` |
+
+A fact that the rules of [Admission](#admission) refuse makes only its own
+entity unavailable; the driver value does not replace it. A refused humidity
+leaves the thermostat available without a humidity. A quantity without a fact,
+and a record without a `resource_id`, keep the driver value.
+
+A fact that an existing entity shows gets no shared sensor. The other
+maintenance and overrun facts are diagnostic entities. A source can withdraw an
+overrun fact when the overrun ends; its entity is then unavailable.
+
+### Settings
+
+| Setting | Operation |
+| --- | --- |
+| Zone temperature outside quick veto (the manual setpoint) | `thermal.operation.set_temperature` |
+| Hot-water operation mode | `thermal.operation.set_dhw_mode` |
+| Boiler flow maximum for heating | `thermal.operation.set_heat_generator_heating_flow_temperature_maximum` |
+
+The integration reads the snapshot of the asset just before it sends a setting.
+When the joined resource has the capability in that snapshot, it sends one
+`semantic_operation` with the revisions of the snapshot. When it does not, the
+integration uses the driver method. The driver method is never used after an
+operation was sent.
+
+- A revision conflict before dispatch causes one new read and one new request.
+- `protocol_ack` and `readback_confirmed` complete the action.
+- A refusal, a failure, a timeout, or a result that confirms nothing is
+  reported as an error of the action, and nothing more is sent.
+
+### Quantities that stay native
+
+- Calendars, schedules and the schedule actions. They belong to the device of
+  the joined zone or hot-water resource.
+- Error and service history (B503).
+- The zone setpoint, zone mode, quick veto, holiday and hot-water setpoint. The
+  graph has the manual zone setpoint, not the effective one that the thermostat
+  shows.
+- The zone valve position. Its fact belongs to a terminal unit, and no published
+  relation or `resource_id` joins that resource to the zone record.
+- Every quantity without a semantic fact.
 
 ## Actions
 
@@ -227,14 +307,16 @@ An entry that is not loaded raises a validation error.
 
 The `semantic_graph` section contains the newest cut ID, its completeness, the
 assets that it does not include with their reasons, the catalog digest, and the
-number of resources that each served lens reaches in that cut. A lens read that
+number of resources that each served lens reaches in that cut. It lists the relay
+relations of `lens.communication` as `relays` only when the reply contains them.
+A lens read that
 fails shows its error code. An entry without a cut shows `no cut`.
 
 ## Current limits
 
 - Thermal and EVSE resources get entities when the gateway serves their graph.
-- Climate, hot water, schedules and the other eBUS entities keep their existing
-  readers and writes. The graph has no public link from a native eBUS zone or
-  circuit to a resource, and the gateway executes no semantic operation.
+- Heating entities use the graph only as [Heating](#heating) describes. An
+  installation without a published heating resource keeps its driver values,
+  settings and devices.
 - The behavior with a physical installation is Unknown. The tests use recorded
   replies of the gateway and synthetic data.

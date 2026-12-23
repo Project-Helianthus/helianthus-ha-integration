@@ -14,6 +14,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .asset_device import AssetDevice
+from .equipment_diagnostics import present_diagnostic
 from .graph_governed import join_device
 from .graph_read import (
     CatalogBound, CatalogFact, CatalogFieldDeclaration, CatalogMetadata, CatalogSymbol, CatalogUnit,
@@ -23,6 +24,8 @@ from .ha_class_map import element_presentation, presentation_for, visible_by_def
 from .resource_identity import element_key, resource_device_identifier, resource_entity_unique_id
 from .semantic_equipment_devices import bind_equipment_device, equipment_devices
 from .sensor_descriptors import element_label, element_translation
+from .thermal_lens_entities import shown_by_existing_entity, when_snapshot_attached
+from .thermal_resource_devices import HeatingDevices, JoinedDevice
 from .unit_conversion import UnitConversion, to_display
 
 
@@ -150,6 +153,8 @@ LEGACY_COORDINATORS = {
 }
 _STATIC = {(row.pack_id, row.fact_id): row for row in DESCRIPTORS}
 _UNSERVED_KINDS = frozenset(("records",))
+# The qualifications with which a source can promote a fact.
+_PROMOTABLE = frozenset(("qualified", "candidate"))
 
 
 def _legacy_bound_asset(data, pack_id):
@@ -339,7 +344,7 @@ def _typed_reading(value, descriptor: SemanticSensorDescriptor):
 def _promoted(fact) -> bool:
     """Return whether a source publishes the fact as promoted, whatever its reading is now."""
     qualities = [candidate["quality"] for candidate in fact["candidates"]]
-    return any(quality is not None and quality["qualification"] == "qualified"
+    return any(quality is not None and quality["qualification"] in _PROMOTABLE
                and quality["promotion"] == "promoted" for quality in qualities)
 
 
@@ -351,7 +356,7 @@ def _admitted_value(asset, fact):
     if candidate["value"] is None or not _source_admitted(asset["snapshot"], candidate):
         return None
     quality = candidate["quality"]
-    if (quality["qualification"] != "qualified" or quality["promotion"] != "promoted"
+    if (quality["qualification"] not in _PROMOTABLE or quality["promotion"] != "promoted"
             or quality["validity"] != "good" or quality["availability"] != "available"):
         return None
     evaluations = [e for e in asset["evaluation"]["facts"]
@@ -361,6 +366,14 @@ def _admitted_value(asset, fact):
             or evaluations[0]["effective_availability"] != "available"):
         return None
     return candidate["value"]
+
+
+def admitted_reading(read, asset, fact, descriptor: SemanticSensorDescriptor):
+    """Return the display value of one admitted fact of a read, or None."""
+    value = _admitted_value(asset, fact)
+    if value is None or read.outlived(asset, fact["candidates"][0]):
+        return None
+    return _typed_reading(value, descriptor)
 
 
 class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
@@ -383,6 +396,7 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
             self._attr_name = element_label(descriptor.fact_id, component)
         else:
             self._attr_translation_key, self._attr_translation_placeholders = translation
+        present_diagnostic(self, descriptor.fact_id)
         self._consumer = None
         self.describe(descriptor)
         self._added = False
@@ -460,13 +474,7 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
         if not coordinator.last_update_success or coordinator.supported is not True or coordinator.data is None:
             return None
         observed = self._observed()
-        value = None if observed is None else _admitted_value(*observed)
-        if value is None:
-            return None
-        asset, fact = observed
-        if coordinator.data.outlived(asset, fact["candidates"][0]):
-            return None
-        return _typed_reading(value, self.descriptor)
+        return None if observed is None else admitted_reading(coordinator.data, *observed, self.descriptor)
 
     @property
     def withheld(self) -> bool:
@@ -527,12 +535,14 @@ class _Discovery:
         # Unique ID -> resource ID that the sensor describes.
         self._subjects: dict[str, str] = {}
         self._withheld: set[str] = set()
+        self._heating = HeatingDevices(data, entry_id, coordinator.hass)
 
     def sensors(self) -> list[SemanticSnapshotSensor]:
         coordinator = self._coordinator
         if coordinator.supported is not True or not coordinator.last_update_success:
             return []
         read = coordinator.data
+        self._heating.join(read)
         equipment = self._register_devices(read.composition)
         resources = {entry.resource_id: entry for entry in read.listing.resources}
         self._update_known(read, resources, equipment)
@@ -546,9 +556,12 @@ class _Discovery:
 
     def _register_devices(self, composition: LensResult) -> dict[tuple[str, str], AssetDevice]:
         """Register every new or changed equipment, also a parent without entities."""
-        devices = {device.identifier: device for device in equipment_devices(self._entry_id, composition)}
-        for device in devices.values():
-            self._register(device, composition)
+        devices = {}
+        for device in (*equipment_devices(self._entry_id, composition), *self._heating.devices()):
+            # A heating resource takes its parent only after that parent is registered.
+            placed = self._heating.placed(devices.get(device.identifier, device))
+            self._register(placed, composition)
+            devices[device.identifier] = placed
         return devices
 
     def _register(self, device: AssetDevice, composition: LensResult) -> None:
@@ -556,8 +569,12 @@ class _Discovery:
 
         A registry entry keeps its parent while a registration names none, so a
         parent that a complete cut no longer shows is removed explicitly. A
-        partial cut does not decide that.
+        partial cut does not decide that. A joined device keeps the entry that
+        its native setup registers.
         """
+        if isinstance(device, JoinedDevice):
+            self._devices[device.identifier] = device
+            return
         unlinked = device.via_device is None and composition.cut.completeness == "complete"
         if self._devices.get(device.identifier) == device and (
                 not unlinked or device.identifier in self._unlinked):
@@ -609,6 +626,7 @@ class _Discovery:
                 # A complete cut shows no parent for a device outside the lens.
                 device = replace(device, via_device=None)
                 decided = True
+            device = self._heating.placed(device)
             if decided and (sensor.shown or unique_id in self._m2m_entities):
                 self._register(device, read.composition)
             sensor.use_device(device, self._entry_id)
@@ -628,6 +646,8 @@ class _Discovery:
         carried = (subject.asset_id, element_key(key["fact_id"], key["dimensions"])) in read.carried
         if not consumed and not (carried and _promoted(fact)):
             return None
+        if shown_by_existing_entity(self._data, read, subject, key["fact_id"]):
+            return None
         identity = FactIdentity(observer, subject.resource_id, key["fact_id"], key["dimensions"])
         try:
             device, component = bind_equipment_device(
@@ -637,6 +657,7 @@ class _Discovery:
                 self._withheld.add(unique_id)
                 _LOGGER.warning("Semantic element %s has no device: %s", key["fact_id"], exc)
             return None
+        device = self._heating.placed(device)
         sensor = SemanticSnapshotSensor(
             self._coordinator, subject.asset_id, key, descriptor, device,
             unique_id=unique_id, component=component)
@@ -676,7 +697,7 @@ def setup_semantic_snapshot_sensors(data, entry_id, async_add_entities, m2m_enti
                 if entities:
                     async_add_entities(entities)
 
-            data.semantic_snapshot_sensors_setup = setup_when_ready
+            when_snapshot_attached(data, setup_when_ready)
         return []
     discovery = _Discovery(data, entry_id, coordinator, m2m_entities)
 

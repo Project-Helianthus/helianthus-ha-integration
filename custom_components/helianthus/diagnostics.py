@@ -39,6 +39,7 @@ from .const import (
 )
 from .coordinator_ebusreg import ebus_instance_absent, lift_ebus_view
 from .coordinator_status import QUERY_STATUS_MINIMAL
+from .equipment_diagnostics import relay_relations
 from .graph_read import GraphReadError, fetch_rooted_lens
 from .graph_read_services import refusal_code
 from .graphql import GraphQLClientError, GraphQLResponseError
@@ -298,6 +299,7 @@ async def _semantic_graph(runtime: HelianthusRuntime) -> dict[str, Any]:
     if data is None:
         return {"error": "no cut"}
     listing = data.listing
+    relays = relay_relations(getattr(data, "lenses", {}))
     return {
         "cut_id": listing.cut_id,
         "completeness": listing.completeness,
@@ -307,6 +309,7 @@ async def _semantic_graph(runtime: HelianthusRuntime) -> dict[str, Any]:
             lens: await _lens_resource_count(runtime.connection.client, data, lens)
             for lens in data.catalog.lens_depths
         },
+        **({"relays": relays} if relays else {}),
     }
 
 

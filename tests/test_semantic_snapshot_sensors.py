@@ -212,6 +212,25 @@ def test_admission_axes_fail_closed_without_identity_churn(axis, invalid):
     assert sensor._attr_unique_id == identity and len(shared(entities)) == 1
 
 
+@pytest.mark.parametrize("row", ROWS, ids=[row[0] for row in ROWS])
+@pytest.mark.parametrize("qualification, promotion, admitted", [
+    ("qualified", "promoted", True), ("candidate", "promoted", True),
+    ("candidate", "unpromoted", False), ("unknown", "promoted", False)])
+def test_a_promoted_candidate_is_admitted_like_a_qualified_reading_in_every_family(
+    row, qualification, promotion, admitted,
+):
+    client, coordinator, _, entities = setup([readable(*row)])
+    [sensor] = shared(entities)
+    reading = sensor.native_value
+    record = readable(*row)
+    record["snapshot"]["facts"][0]["candidates"][0]["quality"].update(
+        qualification=qualification, promotion=promotion)
+    client.payload = {"semantic_snapshot": {"assets": [record]}}
+    refresh(coordinator)
+    assert sensor.available is admitted
+    assert sensor.native_value == (reading if admitted else None)
+
+
 def test_legacy_rows_never_create_duplicate_entities():
     from custom_components.helianthus import evse_m2m, pv_m2m, storage_m2m
     expected = {key[0] for key in pv_m2m._FACTS} | set(storage_m2m._FACTS) | set(evse_m2m._FACTS)

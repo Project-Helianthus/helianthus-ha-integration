@@ -1,0 +1,568 @@
+{
+ "note": "Synthetic heating installation: the graph of one asset, the native eBUS records that name its resources, and the registry of the release before the join.",
+ "asset_id": "asset:heating",
+ "resources": [
+  {
+   "id": "resource:heating-controller",
+   "kind": "resource.equipment",
+   "anchor": "equipment",
+   "slot": "controller"
+  },
+  {
+   "id": "resource:heating-system",
+   "kind": "resource.thermal_system",
+   "anchor": "function",
+   "slot": "system",
+   "parent": "resource:heating-controller"
+  },
+  {
+   "id": "resource:heating-generator",
+   "kind": "resource.heat_generator",
+   "anchor": "equipment",
+   "slot": "generator",
+   "parent": "resource:heating-controller"
+  },
+  {
+   "id": "resource:heating-zone-a",
+   "kind": "resource.zone",
+   "anchor": "function",
+   "slot": "zone a",
+   "parent": "resource:heating-controller"
+  },
+  {
+   "id": "resource:heating-zone-b",
+   "kind": "resource.zone",
+   "anchor": "function",
+   "slot": "zone b",
+   "parent": "resource:heating-controller"
+  },
+  {
+   "id": "resource:heating-valve-a",
+   "kind": "resource.terminal_unit",
+   "anchor": "equipment",
+   "slot": "valve a",
+   "parent": "resource:heating-controller"
+  },
+  {
+   "id": "resource:heating-circuit-a",
+   "kind": "resource.thermal_circuit",
+   "anchor": "function",
+   "slot": "circuit a",
+   "parent": "resource:heating-controller"
+  },
+  {
+   "id": "resource:heating-circuit-b",
+   "kind": "resource.thermal_circuit",
+   "anchor": "function",
+   "slot": "circuit b",
+   "parent": "resource:heating-controller"
+  },
+  {
+   "id": "resource:heating-cylinder-a",
+   "kind": "resource.thermal_store",
+   "anchor": "equipment",
+   "slot": "cylinder a",
+   "parent": "resource:heating-controller"
+  },
+  {
+   "id": "resource:heating-hot-water",
+   "kind": "resource.domestic_hot_water",
+   "anchor": "function",
+   "slot": "hot water",
+   "parent": "resource:heating-controller"
+  }
+ ],
+ "relations": [
+  {
+   "id": "thermal.relation.system_member",
+   "core_type": "groups",
+   "from": "resource:heating-system",
+   "to": "resource:heating-generator"
+  },
+  {
+   "id": "thermal.relation.system_member",
+   "core_type": "groups",
+   "from": "resource:heating-system",
+   "to": "resource:heating-zone-a"
+  },
+  {
+   "id": "thermal.relation.system_member",
+   "core_type": "groups",
+   "from": "resource:heating-system",
+   "to": "resource:heating-zone-b"
+  },
+  {
+   "id": "thermal.relation.system_member",
+   "core_type": "groups",
+   "from": "resource:heating-system",
+   "to": "resource:heating-valve-a"
+  },
+  {
+   "id": "thermal.relation.system_member",
+   "core_type": "groups",
+   "from": "resource:heating-system",
+   "to": "resource:heating-circuit-a"
+  },
+  {
+   "id": "thermal.relation.system_member",
+   "core_type": "groups",
+   "from": "resource:heating-system",
+   "to": "resource:heating-circuit-b"
+  },
+  {
+   "id": "thermal.relation.system_member",
+   "core_type": "groups",
+   "from": "resource:heating-system",
+   "to": "resource:heating-cylinder-a"
+  },
+  {
+   "id": "thermal.relation.system_member",
+   "core_type": "groups",
+   "from": "resource:heating-system",
+   "to": "resource:heating-hot-water"
+  },
+  {
+   "id": "thermal.relation.fluid_supply",
+   "core_type": "supplies",
+   "from": "resource:heating-circuit-a",
+   "to": "resource:heating-zone-a"
+  }
+ ],
+ "facts": [
+  {
+   "element": "thermal.measurement.air_temperature",
+   "dimension": "thermal.dimension.zone",
+   "resource": "resource:heating-zone-a",
+   "quantity": {
+    "unit": "unit.kelvin",
+    "number": {
+     "coefficient": "2945875",
+     "exponent10": -4
+    }
+   }
+  },
+  {
+   "element": "thermal.measurement.humidity",
+   "dimension": "thermal.dimension.zone",
+   "resource": "resource:heating-zone-a",
+   "quantity": {
+    "unit": "unit.ratio",
+    "number": {
+     "coefficient": "475",
+     "exponent10": -3
+    }
+   }
+  },
+  {
+   "element": "thermal.setpoint.temperature_setpoint",
+   "dimension": "thermal.dimension.zone",
+   "resource": "resource:heating-zone-a",
+   "quantity": {
+    "unit": "unit.kelvin",
+    "number": {
+     "coefficient": "29465",
+     "exponent10": -2
+    }
+   }
+  },
+  {
+   "element": "thermal.mode.zone",
+   "dimension": "thermal.dimension.zone",
+   "resource": "resource:heating-zone-a",
+   "symbol": "auto"
+  },
+  {
+   "element": "thermal.measurement.valve_position",
+   "dimension": "thermal.dimension.terminal_unit",
+   "resource": "resource:heating-valve-a",
+   "quantity": {
+    "unit": "unit.ratio",
+    "number": {
+     "coefficient": "1",
+     "exponent10": 0
+    }
+   }
+  },
+  {
+   "element": "thermal.measurement.circuit_flow_temperature",
+   "dimension": "thermal.dimension.circuit",
+   "resource": "resource:heating-circuit-a",
+   "quantity": {
+    "unit": "unit.kelvin",
+    "number": {
+     "coefficient": "3084",
+     "exponent10": -1
+    }
+   }
+  },
+  {
+   "element": "thermal.measurement.outdoor_air_temperature",
+   "dimension": "thermal.dimension.system",
+   "resource": "resource:heating-system",
+   "quantity": {
+    "unit": "unit.kelvin",
+    "number": {
+     "coefficient": "27865",
+     "exponent10": -2
+    }
+   }
+  },
+  {
+   "element": "thermal.measurement.system_flow_temperature",
+   "dimension": "thermal.dimension.system",
+   "resource": "resource:heating-system",
+   "quantity": {
+    "unit": "unit.kelvin",
+    "number": {
+     "coefficient": "3114",
+     "exponent10": -1
+    }
+   }
+  },
+  {
+   "element": "thermal.status.maintenance",
+   "dimension": "thermal.dimension.system",
+   "resource": "resource:heating-system",
+   "symbol": "due"
+  },
+  {
+   "element": "thermal.overrun.party",
+   "dimension": "thermal.dimension.system",
+   "resource": "resource:heating-system",
+   "symbol": "active"
+  },
+  {
+   "element": "thermal.overrun.one_time_dhw",
+   "dimension": "thermal.dimension.system",
+   "resource": "resource:heating-system",
+   "symbol": "active"
+  },
+  {
+   "element": "thermal.measurement.dhw_temperature",
+   "dimension": "thermal.dimension.dhw",
+   "resource": "resource:heating-hot-water",
+   "quantity": {
+    "unit": "unit.kelvin",
+    "number": {
+     "coefficient": "32315",
+     "exponent10": -2
+    }
+   }
+  },
+  {
+   "element": "thermal.setpoint.dhw_temperature_setpoint",
+   "dimension": "thermal.dimension.dhw",
+   "resource": "resource:heating-hot-water",
+   "quantity": {
+    "unit": "unit.kelvin",
+    "number": {
+     "coefficient": "32815",
+     "exponent10": -2
+    }
+   }
+  },
+  {
+   "element": "thermal.mode.dhw",
+   "dimension": "thermal.dimension.dhw",
+   "resource": "resource:heating-hot-water",
+   "symbol": "manual"
+  },
+  {
+   "element": "thermal.limit.heat_generator_heating_flow_temperature_maximum",
+   "dimension": "thermal.dimension.heat_generator",
+   "resource": "resource:heating-generator",
+   "quantity": {
+    "unit": "unit.kelvin",
+    "number": {
+     "coefficient": "34815",
+     "exponent10": -2
+    }
+   }
+  },
+  {
+   "element": "thermal.limit.heat_generator_dhw_charging_flow_temperature_maximum",
+   "dimension": "thermal.dimension.heat_generator",
+   "resource": "resource:heating-generator",
+   "quantity": {
+    "unit": "unit.kelvin",
+    "number": {
+     "coefficient": "33315",
+     "exponent10": -2
+    }
+   }
+  }
+ ],
+ "settings": [
+  {
+   "service": "thermal.service.zone",
+   "capability": "thermal.capability.set_temperature",
+   "resource": "resource:heating-zone-a"
+  },
+  {
+   "service": "thermal.service.dhw",
+   "capability": "thermal.capability.set_dhw_mode",
+   "resource": "resource:heating-hot-water"
+  },
+  {
+   "service": "thermal.service.heat_generator",
+   "capability": "thermal.capability.set_heat_generator_heating_flow_temperature_maximum",
+   "resource": "resource:heating-generator"
+  }
+ ],
+ "native": {
+  "zones": [
+   {
+    "id": "zone-1",
+    "name": "Ground floor",
+    "resource_id": "resource:heating-zone-a",
+    "state": {
+     "zone_room_temperature": 20.5,
+     "zone_room_humidity": 41.0,
+     "zone_valve_position": 100.0
+    },
+    "config": {
+     "operating_mode": "auto",
+     "preset": "schedule",
+     "target_temp_c": 20.0,
+     "room_temperature_zone_mapping": 1,
+     "allowed_modes": [
+      "off",
+      "auto",
+      "heat"
+     ]
+    }
+   },
+   {
+    "id": "zone-2",
+    "name": "Upper floor",
+    "resource_id": "resource:heating-zone-b",
+    "state": {
+     "zone_room_temperature": 19.5,
+     "zone_room_humidity": 44.0,
+     "zone_valve_position": 0.0
+    },
+    "config": {
+     "operating_mode": "auto",
+     "preset": "schedule",
+     "target_temp_c": 19.0,
+     "room_temperature_zone_mapping": 0,
+     "allowed_modes": [
+      "off",
+      "auto",
+      "heat"
+     ]
+    }
+   }
+  ],
+  "dhw": {
+   "resource_id": "resource:heating-hot-water",
+   "state": {
+    "dhw_temperature": 48.5,
+    "overrun_active": null
+   },
+   "config": {
+    "dhw_operating_mode": "auto",
+    "dhw_temperature_setpoint": 55.0,
+    "preset": "schedule"
+   }
+  },
+  "circuits": [
+   {
+    "index": 0,
+    "circuit_type": "heating",
+    "resource_id": "resource:heating-circuit-a",
+    "state": {
+     "circuit_flow_temperature": 34.0
+    },
+    "config": {}
+   },
+   {
+    "index": 1,
+    "circuit_type": "heating",
+    "resource_id": "resource:heating-circuit-b",
+    "state": {
+     "circuit_flow_temperature": 28.5
+    },
+    "config": {}
+   }
+  ],
+  "cylinders": [
+   {
+    "index": 0,
+    "resource_id": "resource:heating-cylinder-a",
+    "temperature_c": 51.0,
+    "config": {}
+   }
+  ],
+  "system": {
+   "resource_id": "resource:heating-system",
+   "state": {
+    "outdoor_temperature": 4.0,
+    "outdoor_temperature_daily_average": 3.5,
+    "flow_temperature": 36.0,
+    "water_pressure": 1.5,
+    "maintenance_active": false
+   },
+   "config": {
+    "adaptive_heating_curve_enabled": true
+   },
+   "properties": {
+    "hydraulic_scheme_code": 8
+   }
+  },
+  "boiler_status": {
+   "resource_id": "resource:heating-generator",
+   "state": {
+    "flow_temperature": 40.0
+   },
+   "diagnostics": {},
+   "config": {
+    "maximum_heating_flow_temperature_setpoint": 70.0,
+    "maximum_dhw_flow_temperature_setpoint": 58.0
+   }
+  },
+  "programs": [
+   {
+    "zone": 0,
+    "hc": "heating",
+    "days": []
+   },
+   {
+    "zone": 255,
+    "hc": "dhw",
+    "days": []
+   }
+  ]
+ },
+ "registry_before": {
+  "entities": [
+   ["binary_sensor.entry-1-boiler-binary-central_heating_pump_active", "entry-1-bus-boiler", null, "running", null],
+   ["binary_sensor.entry-1-boiler-binary-circulation_pump_active", "entry-1-bus-boiler", null, "running", null],
+   ["binary_sensor.entry-1-boiler-binary-external_pump_active", "entry-1-bus-boiler", null, "running", null],
+   ["binary_sensor.entry-1-boiler-binary-flame_active", "entry-1-bus-boiler", null, "running", null],
+   ["binary_sensor.entry-1-boiler-binary-gas_valve_active", "entry-1-bus-boiler", null, "running", null],
+   ["binary_sensor.entry-1-circuit-0-binary-circuit_pump_unknown_8", "entry-1-circuit-0", null, "running", null],
+   ["binary_sensor.entry-1-circuit-1-binary-circuit_pump_unknown_8", "entry-1-circuit-1", null, "running", null],
+   ["binary_sensor.entry-1-dhw-binary-overrun_active", "entry-1-dhw", null, null, null],
+   ["binary_sensor.entry-1-dhw-dhw-schedule-away", "entry-1-dhw", null, null, null],
+   ["binary_sensor.entry-1-dhw-dhw-schedule-quickveto", "entry-1-dhw", null, null, null],
+   ["binary_sensor.entry-1-dhw-dhw-schedule-schedule", "entry-1-dhw", null, null, null],
+   ["binary_sensor.entry-1-solar-binary-function_mode", "entry-1-solar", null, null, null],
+   ["binary_sensor.entry-1-solar-binary-pump_active", "entry-1-solar", null, null, null],
+   ["binary_sensor.entry-1-solar-binary-solar_enabled", "entry-1-solar", null, null, null],
+   ["binary_sensor.entry-1-system-binary-adaptive_heating_curve_enabled", "entry-1-bus-regulator", null, null, null],
+   ["binary_sensor.entry-1-system-binary-maintenance_active", "entry-1-bus-regulator", null, "problem", null],
+   ["binary_sensor.entry-1-zone-zone-1-binary-valve", "entry-1-radio-thermostat", null, "opening", null],
+   ["binary_sensor.entry-1-zone-zone-1-schedule-away", "entry-1-radio-thermostat", null, null, null],
+   ["binary_sensor.entry-1-zone-zone-1-schedule-quickveto", "entry-1-radio-thermostat", null, null, null],
+   ["binary_sensor.entry-1-zone-zone-1-schedule-schedule", "entry-1-radio-thermostat", null, null, null],
+   ["binary_sensor.entry-1-zone-zone-2-binary-valve", "entry-1-bus-regulator", null, "opening", null],
+   ["binary_sensor.entry-1-zone-zone-2-schedule-away", "entry-1-bus-regulator", null, null, null],
+   ["binary_sensor.entry-1-zone-zone-2-schedule-quickveto", "entry-1-bus-regulator", null, null, null],
+   ["binary_sensor.entry-1-zone-zone-2-schedule-schedule", "entry-1-bus-regulator", null, null, null],
+   ["calendar.entry-1-schedule-dhw-dhw", "entry-1-dhw", null, null, null],
+   ["calendar.entry-1-schedule-zone-1-heating", "entry-1-radio-thermostat", null, null, null],
+   ["climate.entry-1-zone-zone-1", "entry-1-radio-thermostat", "°C", null, null],
+   ["climate.entry-1-zone-zone-2", "entry-1-bus-regulator", "°C", null, null],
+   ["number.entry-1-boiler-number-dhw_partial_load_power", "entry-1-bus-boiler", "kW", null, null],
+   ["number.entry-1-boiler-number-heating_partial_load_power", "entry-1-bus-boiler", "kW", null, null],
+   ["number.entry-1-boiler-number-maximum_dhw_flow_temperature_setpoint", "entry-1-bus-boiler", "°C", null, null],
+   ["number.entry-1-boiler-number-maximum_heating_flow_temperature_setpoint", "entry-1-bus-boiler", "°C", null, null],
+   ["number.entry-1-circuit-0-number-circuit_flow_temperature_setpoint_minimum", "entry-1-circuit-0", "°C", null, null],
+   ["number.entry-1-circuit-0-number-circuit_heating_curve_factor", "entry-1-circuit-0", null, null, null],
+   ["number.entry-1-circuit-0-number-heating_circuit_flow_temperature_setpoint_maximum", "entry-1-circuit-0", "°C", null, null],
+   ["number.entry-1-circuit-0-number-heating_circuit_outdoor_temperature_limit_maximum", "entry-1-circuit-0", "°C", null, null],
+   ["number.entry-1-circuit-1-number-circuit_flow_temperature_setpoint_minimum", "entry-1-circuit-1", "°C", null, null],
+   ["number.entry-1-circuit-1-number-circuit_heating_curve_factor", "entry-1-circuit-1", null, null, null],
+   ["number.entry-1-circuit-1-number-heating_circuit_flow_temperature_setpoint_maximum", "entry-1-circuit-1", "°C", null, null],
+   ["number.entry-1-circuit-1-number-heating_circuit_outdoor_temperature_limit_maximum", "entry-1-circuit-1", "°C", null, null],
+   ["number.entry-1-system-number-dhw_flow_temperature_setpoint_maximum", "entry-1-bus-regulator", "°C", null, null],
+   ["number.entry-1-system-number-dhw_outdoor_bivalence_temperature_limit", "entry-1-bus-regulator", "°C", null, null],
+   ["number.entry-1-system-number-heating_flow_temperature_setpoint_maximum_at_heat_pump_fault", "entry-1-bus-regulator", "°C", null, null],
+   ["number.entry-1-system-number-heating_outdoor_bivalence_temperature_limit", "entry-1-bus-regulator", "°C", null, null],
+   ["number.entry-1-system-number-room_humidity_limit_maximum", "entry-1-bus-regulator", "%", null, null],
+   ["sensor.entry-1-adapter-firmware_version", "entry-1-adapter", null, null, null],
+   ["sensor.entry-1-adapter-status", "entry-1-adapter", null, null, null],
+   ["sensor.entry-1-adapter-updates_available", "entry-1-adapter", null, null, null],
+   ["sensor.entry-1-boiler-active-error", "entry-1-bus-boiler", null, null, null],
+   ["sensor.entry-1-boiler-dhw_storage_temperature_c", "entry-1-bus-boiler", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-boiler-dhw_temperature_c", "entry-1-bus-boiler", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-boiler-diag-central_heating_operating_time", "entry-1-bus-boiler", "h", "duration", "total_increasing"],
+   ["sensor.entry-1-boiler-diag-central_heating_start_count", "entry-1-bus-boiler", null, null, "total_increasing"],
+   ["sensor.entry-1-boiler-diag-dhw_operating_time", "entry-1-bus-boiler", "h", "duration", "total_increasing"],
+   ["sensor.entry-1-boiler-diag-dhw_start_count", "entry-1-bus-boiler", null, null, "total_increasing"],
+   ["sensor.entry-1-boiler-diag-fan_operating_time", "entry-1-bus-boiler", "h", "duration", "total_increasing"],
+   ["sensor.entry-1-boiler-diag-fire_control_deactivation_count", "entry-1-bus-boiler", null, null, null],
+   ["sensor.entry-1-boiler-diag-pump_operating_time", "entry-1-bus-boiler", "h", "duration", "total_increasing"],
+   ["sensor.entry-1-boiler-diag-temperature_limiter_deactivation_count", "entry-1-bus-boiler", null, null, null],
+   ["sensor.entry-1-boiler-flow_temperature", "entry-1-bus-boiler", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-boiler-return_temperature_c", "entry-1-bus-boiler", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-boiler-sensor-diverter_valve_position", "entry-1-bus-boiler", "%", null, "measurement"],
+   ["sensor.entry-1-boiler-sensor-fan_speed", "entry-1-bus-boiler", "rpm", null, "measurement"],
+   ["sensor.entry-1-boiler-sensor-flame_ionization_current", "entry-1-bus-boiler", "uA", null, "measurement"],
+   ["sensor.entry-1-boiler-sensor-modulation_setpoint", "entry-1-bus-boiler", "%", null, "measurement"],
+   ["sensor.entry-1-boiler-sensor-service_time_remaining", "entry-1-bus-boiler", "h", "duration", "measurement"],
+   ["sensor.entry-1-boiler-sensor-storage_loading_pump_level", "entry-1-bus-boiler", "%", null, "measurement"],
+   ["sensor.entry-1-circuit-0-sensor-calc_flow_temp_c", "entry-1-circuit-0", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-circuit-0-sensor-circuit_dew_point_temperature", "entry-1-circuit-0", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-circuit-0-sensor-circuit_flow_temperature", "entry-1-circuit-0", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-circuit-0-sensor-circuit_flow_temperature_setpoint", "entry-1-circuit-0", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-circuit-0-sensor-circuit_mixer_position", "entry-1-circuit-0", "%", null, "measurement"],
+   ["sensor.entry-1-circuit-0-sensor-circuit_pump_operating_time_total", "entry-1-circuit-0", "h", "duration", "total_increasing"],
+   ["sensor.entry-1-circuit-0-sensor-circuit_pump_start_count_total", "entry-1-circuit-0", null, null, "total_increasing"],
+   ["sensor.entry-1-circuit-0-sensor-circuit_room_humidity", "entry-1-circuit-0", "%", "humidity", "measurement"],
+   ["sensor.entry-1-circuit-0-sensor-circuit_state", "entry-1-circuit-0", null, null, null],
+   ["sensor.entry-1-circuit-1-sensor-calc_flow_temp_c", "entry-1-circuit-1", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-circuit-1-sensor-circuit_dew_point_temperature", "entry-1-circuit-1", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-circuit-1-sensor-circuit_flow_temperature", "entry-1-circuit-1", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-circuit-1-sensor-circuit_flow_temperature_setpoint", "entry-1-circuit-1", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-circuit-1-sensor-circuit_mixer_position", "entry-1-circuit-1", "%", null, "measurement"],
+   ["sensor.entry-1-circuit-1-sensor-circuit_pump_operating_time_total", "entry-1-circuit-1", "h", "duration", "total_increasing"],
+   ["sensor.entry-1-circuit-1-sensor-circuit_pump_start_count_total", "entry-1-circuit-1", null, null, "total_increasing"],
+   ["sensor.entry-1-circuit-1-sensor-circuit_room_humidity", "entry-1-circuit-1", "%", "humidity", "measurement"],
+   ["sensor.entry-1-circuit-1-sensor-circuit_state", "entry-1-circuit-1", null, null, null],
+   ["sensor.entry-1-cylinder-0-config-charge_hysteresis_c", "entry-1-cylinder-0", "°C", null, "measurement"],
+   ["sensor.entry-1-cylinder-0-config-charge_offset_c", "entry-1-cylinder-0", "°C", null, "measurement"],
+   ["sensor.entry-1-cylinder-0-config-max_setpoint_c", "entry-1-cylinder-0", "°C", null, "measurement"],
+   ["sensor.entry-1-cylinder-0-temperature", "entry-1-cylinder-0", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-dhw-dhw-heating-demand", "entry-1-dhw", "%", null, "measurement"],
+   ["sensor.entry-1-dhw-hwc-status", "entry-1-dhw", null, null, null],
+   ["sensor.entry-1-fm5-mode", "entry-1-bus-regulator", null, null, null],
+   ["sensor.entry-1-system-sensor-flow_temperature", "entry-1-bus-regulator", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-system-sensor-hydraulic_scheme_code", "entry-1-bus-regulator", null, null, null],
+   ["sensor.entry-1-system-sensor-outdoor_temperature", "entry-1-bus-regulator", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-system-sensor-outdoor_temperature_daily_average", "entry-1-bus-regulator", "°C", "temperature", "measurement"],
+   ["sensor.entry-1-system-sensor-water_pressure", "entry-1-bus-regulator", "bar", "pressure", "measurement"],
+   ["sensor.entry-1-zone-zone-1-heating-demand", "entry-1-radio-thermostat", "%", null, "measurement"],
+   ["sensor.entry-1-zone-zone-1-sensor-zone_valve_position", "entry-1-radio-thermostat", "%", null, "measurement"],
+   ["sensor.entry-1-zone-zone-2-heating-demand", "entry-1-bus-regulator", "%", null, "measurement"],
+   ["sensor.entry-1-zone-zone-2-sensor-zone_valve_position", "entry-1-bus-regulator", "%", null, "measurement"],
+   ["sensor.unknown-daemon-admission_repair_code", "unknown-daemon", null, null, null],
+   ["sensor.unknown-daemon-admission_trusted", "unknown-daemon", null, null, null],
+   ["sensor.unknown-daemon-firmware_version", "unknown-daemon", null, null, null],
+   ["sensor.unknown-daemon-initiator_address", "unknown-daemon", null, null, null],
+   ["sensor.unknown-daemon-source_selection_reason", "unknown-daemon", null, null, null],
+   ["sensor.unknown-daemon-source_selection_selected_source", "unknown-daemon", null, null, null],
+   ["sensor.unknown-daemon-source_selection_state", "unknown-daemon", null, null, null],
+   ["sensor.unknown-daemon-status", "unknown-daemon", null, null, null],
+   ["sensor.unknown-daemon-updates_available", "unknown-daemon", null, null, null],
+   ["water_heater.entry-1-dhw", "entry-1-dhw", "°C", null, null]
+  ],
+  "devices": [
+   [["entry-1-adapter"], "Adapter", null],
+   [["entry-1-bus-regulator"], "Regulator", "entry-1-adapter"],
+   [["entry-1-bus-boiler"], "Boiler", "entry-1-adapter"],
+   [["entry-1-radio-thermostat"], "Thermostat", "entry-1-adapter"],
+   [["entry-1-dhw"], "Domestic Hot Water", "entry-1-bus-regulator"],
+   [["unknown-daemon"], null, null],
+   [["entry-1-circuit-0"], "Circuit 1 (Heating)", null],
+   [["entry-1-circuit-1"], "Circuit 2 (Heating)", null],
+   [["entry-1-cylinder-0"], "Cylinder 1", "entry-1-bus-regulator"],
+   [["entry-1-solar"], "Solar Circuit", "entry-1-bus-regulator"],
+   [["resource|entry-1|resource%3Aheating-controller"], "Equipment resource:heating-controller", null],
+   [["resource|entry-1|resource%3Aheating-generator"], "Heat generator resource:heating-generator", null],
+   [["resource|entry-1|resource%3Aheating-valve-a"], "Terminal unit resource:heating-valve-a", null],
+   [["resource|entry-1|resource%3Aheating-cylinder-a"], "Thermal store resource:heating-cylinder-a", null]
+  ]
+ }
+}

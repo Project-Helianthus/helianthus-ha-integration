@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.components.number import NumberEntity
 
 if TYPE_CHECKING:
-    from .entry_runtime import HelianthusConfigEntry
+    from .entry_runtime import HelianthusConfigEntry, HelianthusRuntime
 
 try:
     from homeassistant.components.number import NumberMode
@@ -27,6 +27,10 @@ from .coordinator_ebusreg import call_ebus_method
 from .device_ids import circuit_display_name, circuit_identifier, cylinder_identifier
 from .entity_updates import async_write_entity_state_if_enabled
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
+from .semantic_operations import HEATING_FLOW_MAXIMUM_SETTING, async_send_setting
+from .thermal_lens_entities import (
+    BOILER_RECORD, DHW_FLOW_MAXIMUM, HEATING_FLOW_MAXIMUM, LensJoinedEntity, ResourceLens,
+)
 
 _SET_CIRCUIT_CONFIG_MUTATION = """
 mutation SetCircuitConfig($key: member_key_input!, $input: String) {
@@ -309,6 +313,11 @@ def _fm5_mode(payload: dict[str, Any] | None) -> str:
         return "ABSENT"
     return mode
 
+_BOILER_NUMBER_ELEMENTS = {
+    "maximum_heating_flow_temperature_setpoint": HEATING_FLOW_MAXIMUM,
+    "maximum_dhw_flow_temperature_setpoint": DHW_FLOW_MAXIMUM,
+}
+
 
 async def async_setup_entry(
     hass, entry: HelianthusConfigEntry, async_add_entities
@@ -337,6 +346,7 @@ async def async_setup_entry(
                     status_coordinator=status_coordinator,
                     boiler_device_id=boiler_device_id,
                     field=field,
+                    runtime=data,
                 )
             )
 
@@ -393,7 +403,7 @@ def _assert_admission_trusted(status_coordinator: object | None) -> None:
         raise HomeAssistantError(str(exc)) from exc
 
 
-class HelianthusBoilerNumber(CoordinatorEntity, NumberEntity):
+class HelianthusBoilerNumber(LensJoinedEntity, CoordinatorEntity, NumberEntity):
     """Writable boiler configuration number on the physical BAI00 device."""
 
     _attr_has_entity_name = True
@@ -410,8 +420,13 @@ class HelianthusBoilerNumber(CoordinatorEntity, NumberEntity):
         boiler_device_id: tuple[str, str],
         field: BoilerNumberField,
         status_coordinator: object | None = None,
+        runtime: HelianthusRuntime | None = None,
     ) -> None:
         super().__init__(coordinator)
+        self._runtime = runtime
+        self._lens = ResourceLens(runtime, BOILER_RECORD)
+        element = _BOILER_NUMBER_ELEMENTS.get(field.mutation_field)
+        self._lens_elements = () if element is None else (element,)
         self._manufacturer = manufacturer
         self._client = client
         self._status_coordinator = status_coordinator
@@ -447,7 +462,7 @@ class HelianthusBoilerNumber(CoordinatorEntity, NumberEntity):
         payload = self.coordinator.data or {}
         boiler_status = payload.get("boiler_status") if isinstance(payload, dict) else None
         config = boiler_status.get("config") if isinstance(boiler_status, dict) else {}
-        value = config.get(self._field.config_key)
+        value = self._joined_value(config.get(self._field.config_key))
         if value is None:
             return None
         try:
@@ -463,6 +478,11 @@ class HelianthusBoilerNumber(CoordinatorEntity, NumberEntity):
         if self._client is None:
             raise HomeAssistantError("GraphQL client is unavailable")
         _assert_admission_trusted(self._status_coordinator)
+        if HEATING_FLOW_MAXIMUM in self._lens_elements and await async_send_setting(
+            self._runtime, BOILER_RECORD, HEATING_FLOW_MAXIMUM_SETTING, float(value)
+        ):
+            await self.coordinator.async_request_refresh()
+            return
 
         variables = {"field": self._field.mutation_field, "value": str(float(value))}
         try:

@@ -19,9 +19,11 @@ from .device_ids import dhw_identifier
 from .entity_updates import async_write_entity_state_if_enabled
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
 from .semantic_freshness import semantic_target_available, semantic_target_is_stale
+from .semantic_operations import DHW_MODE_SETTING, async_send_setting
+from .thermal_lens_entities import DHW_MODE, DHW_RECORD, DHW_TEMPERATURE, LensJoinedEntity, ResourceLens
 
 if TYPE_CHECKING:
-    from .entry_runtime import HelianthusConfigEntry
+    from .entry_runtime import HelianthusConfigEntry, HelianthusRuntime
 
 _INVOKE_SET_EXT_REGISTER = """
 mutation SetExtRegister($key: member_key_input!, $input: String) {
@@ -36,6 +38,7 @@ _DHW_GROUP = 0x01
 _DHW_INSTANCE = 0x00
 _DHW_OP_MODE_ADDR = 0x0003
 _DHW_TARGET_TEMP_ADDR = 0x0004
+_DHW_MODE_VALUES = {"off": 0, "auto": 1, "manual": 2}
 
 _DHW_WRITABLE_REGISTERS: dict[int, str] = {
     _DHW_OP_MODE_ADDR: "configuration.domestic_hot_water.operation_mode",
@@ -66,6 +69,7 @@ async def async_setup_entry(
         client,
         regulator_bus_address,
         status_coordinator,
+        runtime=data,
     )
     async_add_entities([entity])
     if hasattr(status_coordinator, "async_add_listener"):
@@ -76,8 +80,10 @@ async def async_setup_entry(
         data.listeners.unsub_listeners.append(unsub)
 
 
-class HelianthusDhwWaterHeater(CoordinatorEntity, WaterHeaterEntity):
+class HelianthusDhwWaterHeater(LensJoinedEntity, CoordinatorEntity, WaterHeaterEntity):
     """DHW water heater entity."""
+
+    _lens_elements = (DHW_TEMPERATURE, DHW_MODE)
 
     _attr_has_entity_name = True
     _attr_icon = "mdi:water-boiler"
@@ -95,8 +101,12 @@ class HelianthusDhwWaterHeater(CoordinatorEntity, WaterHeaterEntity):
         client: GraphQLClient | None,
         regulator_bus_address: int | None,
         status_coordinator: object | None,
+        *,
+        runtime: HelianthusRuntime | None = None,
     ) -> None:
         super().__init__(coordinator)
+        self._runtime = runtime
+        self._lens = ResourceLens(runtime, DHW_RECORD)
         self._entry_id = entry_id
         self._via_device = via_device
         self._manufacturer = manufacturer
@@ -141,7 +151,7 @@ class HelianthusDhwWaterHeater(CoordinatorEntity, WaterHeaterEntity):
 
     @property
     def current_temperature(self) -> float | None:
-        value = self._dhw_state().get("dhw_temperature")
+        value = self._lens.value(DHW_TEMPERATURE, self._dhw_state().get("dhw_temperature"))
         return float(value) if value is not None else None
 
     @property
@@ -151,7 +161,8 @@ class HelianthusDhwWaterHeater(CoordinatorEntity, WaterHeaterEntity):
 
     @property
     def current_operation(self) -> str | None:
-        mode = str(self._dhw_config().get("dhw_operating_mode") or "").strip().lower()
+        native = self._dhw_config().get("dhw_operating_mode")
+        mode = str(self._lens.value(DHW_MODE, native, str) or "").strip().lower()
         if mode in {"off", "auto", "manual"}:
             return mode
         if mode == "heat":
@@ -203,16 +214,24 @@ class HelianthusDhwWaterHeater(CoordinatorEntity, WaterHeaterEntity):
 
     async def async_set_operation_mode(self, operation_mode: str) -> None:
         token = str(operation_mode or "").strip().lower()
-        if token == "off":
-            mode_value = 0
-        elif token == "auto":
-            mode_value = 1
-        elif token in {"manual", "heat"}:
-            mode_value = 2
-        else:
+        mode = "manual" if token == "heat" else token
+        if mode not in _DHW_MODE_VALUES:
             raise HomeAssistantError(f"Unsupported operation mode: {operation_mode}")
-        await self._write_ext_register(_DHW_OP_MODE_ADDR, [mode_value, 0x00])
+        self._assert_dhw_writable()
+        if not await async_send_setting(self._runtime, DHW_RECORD, DHW_MODE_SETTING, mode):
+            await self._write_ext_register(_DHW_OP_MODE_ADDR, [_DHW_MODE_VALUES[mode], 0x00])
         await self.coordinator.async_request_refresh()
+
+    def _assert_dhw_writable(self) -> None:
+        """Refuse a write while the DHW data or the admission is not current."""
+        if bool(getattr(self.coordinator, "dhw_is_stale", False)):
+            raise HomeAssistantError("DHW semantic data is stale; write blocked")
+        if not bool(getattr(self.coordinator, "last_update_success", True)) or not self._dhw():
+            raise HomeAssistantError("Current DHW semantic data is unavailable; write blocked")
+        try:
+            assert_admission_trusted(status_admission_trusted(self._status_coordinator))
+        except RuntimeError as exc:
+            raise HomeAssistantError(str(exc)) from exc
 
     async def _write_ext_register(self, addr: int, data: list[int]) -> None:
         if addr not in _DHW_WRITABLE_REGISTERS:
@@ -223,14 +242,7 @@ class HelianthusDhwWaterHeater(CoordinatorEntity, WaterHeaterEntity):
             raise HomeAssistantError("GraphQL client is unavailable")
         if self._regulator_bus_address is None:
             raise HomeAssistantError("Regulator address is unavailable")
-        if bool(getattr(self.coordinator, "dhw_is_stale", False)):
-            raise HomeAssistantError("DHW semantic data is stale; write blocked")
-        if not bool(getattr(self.coordinator, "last_update_success", True)) or not self._dhw():
-            raise HomeAssistantError("Current DHW semantic data is unavailable; write blocked")
-        try:
-            assert_admission_trusted(status_admission_trusted(self._status_coordinator))
-        except RuntimeError as exc:
-            raise HomeAssistantError(str(exc)) from exc
+        self._assert_dhw_writable()
 
         variables = {
             "address": int(self._regulator_bus_address),
