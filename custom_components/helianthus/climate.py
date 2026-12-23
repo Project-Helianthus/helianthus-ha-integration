@@ -20,6 +20,10 @@ from .entity_updates import async_write_entity_state_if_enabled
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
 from .semantic_tokens import normalize_allowed_mode_tokens, normalize_preset_token
 from .semantic_freshness import semantic_target_available, semantic_target_is_stale
+from .semantic_operations import ZONE_TEMPERATURE, async_send_setting
+from .thermal_lens_entities import (
+    ROOM_HUMIDITY, ROOM_TEMPERATURE, LensJoinedEntity, ResourceLens, zone_record,
+)
 from .zone_parent import (
     normalize_radio_slot_candidate as _normalize_radio_slot_candidate,
     parse_optional_int as _parse_optional_int,
@@ -28,7 +32,7 @@ from .zone_parent import (
 )
 
 if TYPE_CHECKING:
-    from .entry_runtime import HelianthusConfigEntry
+    from .entry_runtime import HelianthusConfigEntry, HelianthusRuntime
 
 _INVOKE_SET_EXT_REGISTER = """
 mutation SetExtRegister($key: member_key_input!, $input: String) {
@@ -169,6 +173,7 @@ async def async_setup_entry(
                 zone_id,
                 zone.get("name"),
                 is_dedicated_device=is_dedicated_device,
+                runtime=data,
             )
         )
     entities = [entity for entity in entities if entity.zone_id]
@@ -182,8 +187,10 @@ async def async_setup_entry(
         data.listeners.unsub_listeners.append(unsub)
 
 
-class HelianthusZoneClimate(CoordinatorEntity, ClimateEntity):
+class HelianthusZoneClimate(LensJoinedEntity, CoordinatorEntity, ClimateEntity):
     """Zone climate entity."""
+
+    _lens_elements = (ROOM_TEMPERATURE,)
 
     _attr_has_entity_name = True
     _attr_temperature_unit = UnitOfTemperature.CELSIUS
@@ -205,8 +212,11 @@ class HelianthusZoneClimate(CoordinatorEntity, ClimateEntity):
         name: str | None,
         *,
         is_dedicated_device: bool = False,
+        runtime: HelianthusRuntime | None = None,
     ) -> None:
         super().__init__(coordinator)
+        self._runtime = runtime
+        self._lens = ResourceLens(runtime, zone_record(zone_id))
         self._entry_id = entry_id
         self._radio_coordinator = radio_coordinator
         self._target_device_id = target_device_id
@@ -381,7 +391,7 @@ class HelianthusZoneClimate(CoordinatorEntity, ClimateEntity):
 
     @property
     def current_temperature(self) -> float | None:
-        value = self._zone_state().get("zone_room_temperature")
+        value = self._lens.value(ROOM_TEMPERATURE, self._zone_state().get("zone_room_temperature"))
         return float(value) if value is not None else None
 
     @property
@@ -391,7 +401,7 @@ class HelianthusZoneClimate(CoordinatorEntity, ClimateEntity):
 
     @property
     def current_humidity(self) -> float | None:
-        value = self._zone_state().get("zone_room_humidity")
+        value = self._lens.value(ROOM_HUMIDITY, self._zone_state().get("zone_room_humidity"))
         return float(value) if value is not None else None
 
     @property
@@ -464,7 +474,11 @@ class HelianthusZoneClimate(CoordinatorEntity, ClimateEntity):
         if self.preset_mode == "quickveto":
             await self._write_ext_register(_ZONE_QUICK_VETO_TEMP_ADDR, payload)
         else:
-            await self._write_ext_register(_ZONE_TARGET_TEMP_DESIRED_ADDR, payload)
+            self._assert_zone_writable()
+            if not await async_send_setting(
+                self._runtime, zone_record(self._zone_id), ZONE_TEMPERATURE, float(temperature)
+            ):
+                await self._write_ext_register(_ZONE_TARGET_TEMP_DESIRED_ADDR, payload)
         await self.coordinator.async_request_refresh()
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
@@ -551,6 +565,17 @@ class HelianthusZoneClimate(CoordinatorEntity, ClimateEntity):
         await self._write_ext_register(_ZONE_HOLIDAY_START_DATE_ADDR, list(_HOLIDAY_SENTINEL_DATE))
         await self._write_ext_register(_ZONE_HOLIDAY_END_DATE_ADDR, list(_HOLIDAY_SENTINEL_DATE))
 
+    def _assert_zone_writable(self) -> None:
+        """Refuse a write while the zone data or the admission is not current."""
+        if self._zone_is_stale():
+            raise HomeAssistantError("Zone semantic data is stale; write blocked")
+        if not bool(getattr(self.coordinator, "last_update_success", True)) or not self._zone():
+            raise HomeAssistantError("Current zone semantic data is unavailable; write blocked")
+        try:
+            assert_admission_trusted(status_admission_trusted(self._status_coordinator))
+        except RuntimeError as exc:
+            raise HomeAssistantError(str(exc)) from exc
+
     async def _write_ext_register(self, addr: int, data: list[int]) -> None:
         if addr not in _ZONE_WRITABLE_REGISTERS:
             raise HomeAssistantError(
@@ -562,14 +587,7 @@ class HelianthusZoneClimate(CoordinatorEntity, ClimateEntity):
             raise HomeAssistantError("Regulator address is unavailable")
         if self._zone_instance is None:
             raise HomeAssistantError(f"Invalid zone id: {self._zone_id}")
-        if self._zone_is_stale():
-            raise HomeAssistantError("Zone semantic data is stale; write blocked")
-        if not bool(getattr(self.coordinator, "last_update_success", True)) or not self._zone():
-            raise HomeAssistantError("Current zone semantic data is unavailable; write blocked")
-        try:
-            assert_admission_trusted(status_admission_trusted(self._status_coordinator))
-        except RuntimeError as exc:
-            raise HomeAssistantError(str(exc)) from exc
+        self._assert_zone_writable()
 
         variables = {
             "address": int(self._regulator_bus_address),

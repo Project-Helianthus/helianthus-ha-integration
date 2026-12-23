@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Heating devices follow the installation hierarchy of the served graph.
+  Existing zone, circuit, hot-water, regulator and boiler devices keep their
+  identifiers and gain the identifier of their resource. Room temperature and
+  humidity, circuit flow, system flow, outdoor and hot-water temperature,
+  hot-water mode, maintenance, hot-water overrun and the boiler flow maxima show
+  the semantic fact of that resource when it exists; a stale, conflicting or
+  unavailable fact makes only its own entity unavailable. The manual zone
+  temperature, the hot-water mode and the boiler flow maximum for heating are
+  sent as one semantic operation when the resource has the capability, and by the
+  driver method otherwise. Overrun facts without an entity get a diagnostic
+  entity. A promoted reading with the qualification `candidate` is now admitted
+  in every family. Unique IDs, units and state classes do not change. Release
+  this together with the gateway and eBUS driver versions that publish the
+  heating resources.
+
 - Home Assistant reads eeBUS readiness, status, partners and the SPINE tree,
   and runs every pairing action, through the eeBUS driver namespace on the
   gateway GraphQL endpoint. The gateway administration routes are no longer

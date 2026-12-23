@@ -19,6 +19,7 @@ from .device_ids import (
     should_export_radio_device,
     solar_identifier,
 )
+from .thermal_lens_entities import DHW_OVERRUN, MAINTENANCE, SYSTEM_RECORD, LensJoinedEntity, ResourceLens
 from .semantic_freshness import (
     semantic_freshness_attributes,
     semantic_target_available,
@@ -242,6 +243,7 @@ def _dhw_entities(data: HelianthusRuntime, entry_id: str, manufacturer: str) -> 
                 coordinator=coordinator,
                 entry_id=entry_id,
                 manufacturer=manufacturer,
+                runtime=data,
             )
         )
     return entities
@@ -334,6 +336,7 @@ def _system_entities(data: HelianthusRuntime, entry_id: str, manufacturer: str) 
             label=_SYSTEM_ROWS[0][1],
             device_class=_BINARY_SENSOR_DEVICE_CLASS_PROBLEM,
             entity_category=EntityCategory.DIAGNOSTIC,
+            runtime=data,
         ),
         HelianthusSystemBinarySensor(
             coordinator=system_coordinator,
@@ -500,15 +503,18 @@ class HelianthusScheduleBinarySensor(CoordinatorEntity, BinarySensorEntity):
         )
 
 
-class HelianthusDhwOverrunBinarySensor(CoordinatorEntity, BinarySensorEntity):
+class HelianthusDhwOverrunBinarySensor(LensJoinedEntity, CoordinatorEntity, BinarySensorEntity):
     """Read-only DHW overrun state on the existing virtual DHW device."""
 
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_icon = "mdi:water-alert"
 
-    def __init__(self, *, coordinator, entry_id: str, manufacturer: str) -> None:
+    _lens_elements = (DHW_OVERRUN,)
+
+    def __init__(self, *, coordinator, entry_id: str, manufacturer: str, runtime=None) -> None:
         super().__init__(coordinator)
+        self._lens = ResourceLens(runtime, SYSTEM_RECORD)
         self._entry_id = entry_id
         self._manufacturer = manufacturer
         self._attr_translation_key = _binary_pair("overrun_active")[1]
@@ -525,7 +531,7 @@ class HelianthusDhwOverrunBinarySensor(CoordinatorEntity, BinarySensorEntity):
 
     @property
     def available(self) -> bool:
-        return semantic_target_available(self.coordinator, "dhw")
+        return semantic_target_available(self.coordinator, "dhw") and self._lens.available(DHW_OVERRUN)
 
     @property
     def extra_state_attributes(self) -> dict[str, bool]:
@@ -537,6 +543,7 @@ class HelianthusDhwOverrunBinarySensor(CoordinatorEntity, BinarySensorEntity):
         dhw = payload.get("dhw") if isinstance(payload, dict) else None
         state = dhw.get("state") if isinstance(dhw, dict) else None
         value = state.get("overrun_active") if isinstance(state, dict) else None
+        value = self._lens.value(DHW_OVERRUN, value, lambda token: token in ("active", "running"))
         return value if isinstance(value, bool) else None
 
 
@@ -739,7 +746,7 @@ class HelianthusBoilerPumpBinarySensor(CoordinatorEntity, BinarySensorEntity):
         return None
 
 
-class HelianthusSystemBinarySensor(CoordinatorEntity, BinarySensorEntity):
+class HelianthusSystemBinarySensor(LensJoinedEntity, CoordinatorEntity, BinarySensorEntity):
     """System-level BASV2 binary sensor."""
 
     _attr_has_entity_name = True
@@ -756,8 +763,11 @@ class HelianthusSystemBinarySensor(CoordinatorEntity, BinarySensorEntity):
         label: str,
         device_class: str | None,
         entity_category: str | None,
+        runtime=None,
     ) -> None:
         super().__init__(coordinator)
+        self._lens = ResourceLens(runtime, SYSTEM_RECORD)
+        self._lens_elements = (MAINTENANCE,) if key == "maintenance_active" else ()
         self._manufacturer = manufacturer
         self._regulator_device_id = regulator_device_id
         self._source = source
@@ -789,6 +799,8 @@ class HelianthusSystemBinarySensor(CoordinatorEntity, BinarySensorEntity):
         if not isinstance(source, dict):
             return None
         value = source.get(self._key)
+        for element in self._lens_elements:
+            value = self._lens.value(element, value, lambda token: token == "due")
         if isinstance(value, bool):
             return value
         return None

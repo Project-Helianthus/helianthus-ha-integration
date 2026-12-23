@@ -32,12 +32,6 @@
       "count": 1
     },
     {
-      "path": "custom_components/helianthus/climate.py",
-      "symbol": "HelianthusZoneClimate._write_ext_register",
-      "rule": "C901",
-      "count": 13
-    },
-    {
       "path": "custom_components/helianthus/config_flow.py",
       "symbol": "HelianthusConfigFlow._async_finish_verified_entry",
       "rule": "C901",
@@ -1092,12 +1086,6 @@
       "symbol": "<module>",
       "rule": "F401",
       "count": 2
-    },
-    {
-      "path": "custom_components/helianthus/water_heater.py",
-      "symbol": "HelianthusDhwWaterHeater._write_ext_register",
-      "rule": "C901",
-      "count": 12
     },
     {
       "path": "custom_components/helianthus/water_heater.py",

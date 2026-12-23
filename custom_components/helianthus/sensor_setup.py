@@ -83,9 +83,9 @@ async def async_setup_entry(
     sensors.extend(_build_boiler_sensors(
         data.coordinators.boiler_coordinator, entry_id, manufacturer, boiler_device_id))
     sensors.extend(_build_circuit_sensors(
-        data.coordinators.circuit_coordinator, entry_id, manufacturer))
+        data.coordinators.circuit_coordinator, entry_id, manufacturer, data))
     sensors.extend(_build_system_sensors(
-        data.coordinators.system_coordinator, entry_id, manufacturer, regulator_device_id))
+        data.coordinators.system_coordinator, entry_id, manufacturer, regulator_device_id, data))
     sensors.extend(_build_radio_sensors(
         data.coordinators.radio_coordinator, entry_id, manufacturer,
         data.listeners.radio_device_zone_names or {}, data.identities.b524_merge_targets or {},
@@ -228,7 +228,7 @@ def _build_boiler_sensors(
 
 
 def _build_circuit_sensors(
-    circuit_coordinator, entry_id: str, manufacturer: str
+    circuit_coordinator, entry_id: str, manufacturer: str, runtime=None
 ) -> list[SensorEntity]:
     """Return the sensors of every circuit with a valid index."""
     from .sensor import HelianthusCircuitSensor
@@ -251,6 +251,7 @@ def _build_circuit_sensors(
                 circuit_index=circuit_index,
                 initial_name=initial_name,
                 field=field,
+                runtime=runtime,
             )
             for field in CIRCUIT_SENSOR_FIELDS
         )
@@ -258,7 +259,7 @@ def _build_circuit_sensors(
 
 
 def _build_system_sensors(
-    system_coordinator, entry_id: str, manufacturer: str, regulator_device_id
+    system_coordinator, entry_id: str, manufacturer: str, regulator_device_id, runtime=None
 ) -> list[SensorEntity]:
     """Return the system sensors; skip optional fields without a value."""
     from .sensor import HelianthusSystemSensor
@@ -278,6 +279,7 @@ def _build_system_sensors(
                 manufacturer=manufacturer,
                 regulator_device_id=regulator_device_id,
                 field=field,
+                runtime=runtime,
             )
         )
     return sensors

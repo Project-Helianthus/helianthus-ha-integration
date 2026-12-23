@@ -63,6 +63,15 @@ from .sensor_values import (
     parse_optional_int,
     radio_slot,
 )
+from .thermal_lens_entities import (
+    CIRCUIT_FLOW_TEMPERATURE,
+    OUTDOOR_TEMPERATURE,
+    SYSTEM_FLOW_TEMPERATURE,
+    SYSTEM_RECORD,
+    LensJoinedEntity,
+    ResourceLens,
+    circuit_record,
+)
 from .semantic_freshness import (
     semantic_freshness_attributes,
     semantic_target_available,
@@ -74,6 +83,18 @@ def _named_pair(rows, key: str) -> tuple[str, str]:
         if row_key == key:
             return name, row_key
     raise KeyError(key)
+
+
+# Field of a native sensor -> the fact of the joined resource with the same quantity.
+_CIRCUIT_ELEMENTS = {"circuit_flow_temperature": CIRCUIT_FLOW_TEMPERATURE}
+_SYSTEM_ELEMENTS = {
+    "outdoor_temperature": OUTDOOR_TEMPERATURE,
+    "flow_temperature": SYSTEM_FLOW_TEMPERATURE,
+}
+
+
+def _joined_elements(elements: Mapping[str, str], key: str) -> tuple[str, ...]:
+    return (elements[key],) if key in elements else ()
 
 
 def _static_pair(key: str) -> tuple[str, str]:
@@ -397,7 +418,7 @@ class HelianthusBoilerDiagnosticsSensor(CoordinatorEntity, SensorEntity):
         return None
 
 
-class HelianthusCircuitSensor(CoordinatorEntity, SensorEntity):
+class HelianthusCircuitSensor(LensJoinedEntity, CoordinatorEntity, SensorEntity):
     """Per-circuit sensor values sourced from the circuit coordinator."""
 
     _attr_has_entity_name = True
@@ -411,8 +432,11 @@ class HelianthusCircuitSensor(CoordinatorEntity, SensorEntity):
         circuit_index: int,
         initial_name: str,
         field: CircuitSensorField,
+        runtime=None,
     ) -> None:
         super().__init__(coordinator)
+        self._lens = ResourceLens(runtime, circuit_record(circuit_index))
+        self._lens_elements = _joined_elements(_CIRCUIT_ELEMENTS, field.key)
         self._entry_id = entry_id
         self._manufacturer = manufacturer
         self._circuit_index = circuit_index
@@ -461,7 +485,7 @@ class HelianthusCircuitSensor(CoordinatorEntity, SensorEntity):
     def native_value(self) -> Any:
         circuit = self._circuit()
         state = circuit.get("state") if isinstance(circuit.get("state"), dict) else {}
-        value = state.get(self._field.key)
+        value = self._joined_value(state.get(self._field.key))
         if value is None:
             return None
         if self._field.cast_int:
@@ -490,7 +514,7 @@ class HelianthusCircuitSensor(CoordinatorEntity, SensorEntity):
         return attrs
 
 
-class HelianthusSystemSensor(CoordinatorEntity, SensorEntity):
+class HelianthusSystemSensor(LensJoinedEntity, CoordinatorEntity, SensorEntity):
     """System-level BASV2 sensor."""
 
     _attr_has_entity_name = True
@@ -503,8 +527,11 @@ class HelianthusSystemSensor(CoordinatorEntity, SensorEntity):
         manufacturer: str,
         regulator_device_id: tuple[str, str],
         field: SystemSensorField,
+        runtime=None,
     ) -> None:
         super().__init__(coordinator)
+        self._lens = ResourceLens(runtime, SYSTEM_RECORD)
+        self._lens_elements = _joined_elements(_SYSTEM_ELEMENTS, field.key)
         self._manufacturer = manufacturer
         self._regulator_device_id = regulator_device_id
         self._field = field
@@ -537,7 +564,7 @@ class HelianthusSystemSensor(CoordinatorEntity, SensorEntity):
 
     @property
     def native_value(self) -> Any:
-        value = self._bucket().get(self._field.key)
+        value = self._joined_value(self._bucket().get(self._field.key))
         if value is None:
             return None
         if self._field.cast_int:

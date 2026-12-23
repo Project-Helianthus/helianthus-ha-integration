@@ -10,12 +10,14 @@ from time import monotonic
 from typing import Any
 
 from .const import DEFAULT_SCAN_INTERVAL
-from .coordinator_availability import recorded_paths_absent
+from .coordinator_availability import recorded_paths_absent, recorded_query_offered
 from .graph_read import (
     CatalogMetadata, FactIdentity, GraphReadError, LensResult, ResourcePage, fetch_catalog, fetch_resources, fetch_rooted_lens,
 )
 from .resource_identity import element_key
+from .graphql import GraphQLClientError
 from .semantic_snapshot import MAX_ASSET_IDS, fetch_semantic_snapshot
+from .thermal_lens_entities import QUERY_NATIVE_RESOURCES, NativeRecord, lists_heating, read_native_resources
 
 COMPOSITION_LENS = "lens.equipment_composition"
 _ROOTS = ("semantic_resources", "semantic_lens", "semantic_element_catalog", "semantic_snapshot")
@@ -32,6 +34,7 @@ class SemanticRead:
     ``readable`` holds the observing asset and the element key of every fact
     that a lens of the cut carries fresh, available and without conflict.
     ``carried`` holds every fact that a lens of the cut carries, in any state.
+    ``expected`` adds the facts of the last detail of an asset that has none now.
     """
 
     listing: ResourcePage
@@ -44,6 +47,11 @@ class SemanticRead:
     read_at: Mapping[str, float] = field(default_factory=dict)
     # The assets that did not settle and keep the cut of an earlier update.
     kept: frozenset[str] = frozenset()
+    expected: frozenset[tuple[str, str]] = frozenset()
+    # Every lens of the newest cut, by lens ID.
+    lenses: Mapping[str, LensResult] = field(default_factory=dict)
+    # Native heating record -> the resource ID it names; None while that is not known.
+    native: Mapping[NativeRecord, str] | None = None
 
     def outlived(self, asset: Mapping[str, Any], candidate: Mapping[str, Any]) -> bool:
         """Return whether a reading of a kept cut is older than its own retention."""
@@ -68,6 +76,7 @@ class _CutRead:
     assets: Mapping[str, Mapping[str, Any]]
     advanced: tuple[str, ...]
     read_at: float
+    lenses: Mapping[str, LensResult]
 
     def lens_facts(self) -> set[tuple[str, str, bool]]:
         """Return the lens facts of the assets whose detail has the same cut."""
@@ -165,7 +174,17 @@ class SemanticSnapshotCoordinator:
                 # The settled assets stay admitted; the next poll reads the others again.
                 _LOGGER.debug("Semantic read of the advanced assets failed (%s)", type(exc).__name__)
         self._report_withheld(withheld)
-        return self._joined(first, newest, unsettled)
+        return self._joined(first, newest, unsettled, await self._read_native(newest.listing))
+
+    async def _read_native(self, listing: ResourcePage) -> Mapping[NativeRecord, str] | None:
+        """Read which resources the native heating records name; a failed read keeps the last answer."""
+        if not lists_heating(listing) or not recorded_query_offered(self._capabilities, QUERY_NATIVE_RESOURCES):
+            return {}
+        try:
+            return await read_native_resources(self.client)
+        except GraphQLClientError as exc:
+            _LOGGER.debug("Read of the native heating resources failed (%s)", type(exc).__name__)
+            return None if self.data is None else self.data.native
 
     async def _read_documents(
         self, catalog: CatalogMetadata | None, withheld: dict[str, str], wanted: Collection[str] | None = None,
@@ -192,9 +211,12 @@ class SemanticSnapshotCoordinator:
         for asset_id in advanced:
             del assets[asset_id]
         return _CutRead(listing, lenses[0], catalog, tuple(fact for lens in lenses for fact in lens.facts),
-                        assets, advanced, read_at)
+                        assets, advanced, read_at, {lens.lens: lens for lens in lenses})
 
-    def _joined(self, first: _CutRead, newest: _CutRead, unsettled: tuple[str, ...]) -> SemanticRead:
+    def _joined(
+        self, first: _CutRead, newest: _CutRead, unsettled: tuple[str, ...],
+        native: Mapping[NativeRecord, str] | None,
+    ) -> SemanticRead:
         """Join the settled assets with the last admitted cut of each unsettled one."""
         assets = {**first.assets, **newest.assets}
         read_at = {**dict.fromkeys(first.assets, first.read_at), **dict.fromkeys(newest.assets, newest.read_at)}
@@ -210,8 +232,11 @@ class SemanticSnapshotCoordinator:
             read_at.update((asset_id, previous.read_at[asset_id]) for asset_id in last)
             readable |= {fact for fact in previous.readable if fact[0] in kept}
             carried |= {fact for fact in previous.carried if fact[0] in kept}
+        detailed = {asset_id for asset_id, asset in assets.items() if asset["snapshot"] is not None}
+        missing = set() if previous is None else {fact for fact in previous.expected if fact[0] not in detailed}
         return SemanticRead(newest.listing, newest.composition, newest.catalog, tuple(assets.values()),
-                            readable=frozenset(readable), carried=frozenset(carried), read_at=read_at, kept=kept)
+                            readable=frozenset(readable), carried=frozenset(carried), read_at=read_at, kept=kept,
+                            expected=frozenset(carried | missing), lenses=newest.lenses, native=native)
 
     def _report_withheld(self, withheld: Mapping[str, str]) -> None:
         """Log each element once, when its reading becomes malformed."""
