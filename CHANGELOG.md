@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Heating values that come only from the semantic graph have their Home
+  Assistant device class and state class, and the ordinary ones are visible.
+  Every shared sensor of an element on the diagnostic plane, in all device
+  families, is in the diagnostic section of its device. A graph sensor that an
+  installation already has can gain a class and statistics; its unique ID and
+  unit do not change. Setting controls and existing heating entities do not
+  change.
+
 - Batteries, inverters, chargers and other shared devices get a number, select
   or switch for each operation that their resource has the capability for. The
   control shows the value that the device reports, takes its limits from the

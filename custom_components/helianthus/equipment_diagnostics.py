@@ -1,8 +1,8 @@
-"""Diagnostic presentation of the maintenance and overrun facts, and the relay relations."""
+"""Diagnostic presentation of shared sensors, and the relay relations."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -23,13 +23,19 @@ def diagnostic_icon(element_id: str) -> str | None:
     return None
 
 
-def present_diagnostic(entity: object, element_id: str) -> None:
-    """Make the shared sensor of a maintenance or overrun fact a diagnostic entity."""
-    icon = diagnostic_icon(element_id)
-    if icon is not None:
-        from homeassistant.const import EntityCategory
+def present_diagnostic(entity: object, element_id: str, planes: Collection[str] = ()) -> None:
+    """Make a shared sensor a diagnostic entity.
 
-        entity._attr_entity_category = EntityCategory.DIAGNOSTIC
+    This holds for every element that the catalog puts on the diagnostic plane,
+    and for the maintenance and overrun facts, which also have their own icon.
+    """
+    icon = diagnostic_icon(element_id)
+    if icon is None and "diagnostic" not in planes:
+        return
+    from homeassistant.const import EntityCategory
+
+    entity._attr_entity_category = EntityCategory.DIAGNOSTIC
+    if icon is not None:
         entity._attr_icon = icon
 
 

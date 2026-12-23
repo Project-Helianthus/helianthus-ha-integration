@@ -20,7 +20,7 @@ from .graph_read import (
     CatalogBound, CatalogFact, CatalogFieldDeclaration, CatalogMetadata, CatalogSymbol, CatalogUnit,
     CatalogVocabulary, FactIdentity, GraphReadError, LensResult, ResourceEntry,
 )
-from .ha_class_map import element_presentation, presentation_for, visible_by_default
+from .ha_class_map import presentation_for, sensor_presentation, visible_by_default
 from .resource_identity import element_key, resource_device_identifier, resource_entity_unique_id
 from .semantic_equipment_devices import bind_equipment_device, equipment_devices
 from .sensor_descriptors import element_label, element_translation
@@ -211,7 +211,7 @@ def _declared_descriptor(
     unit = _field_unit(declared, static, served_unit)
     if unit is None:
         return None
-    presentation, conversion = element_presentation(
+    presentation, conversion = sensor_presentation(
         ref.element_id, unit, operation_argument=ref in catalog.operation_arguments)
     minimum, minimum_inclusive = _bound(declared.minimum)
     maximum, maximum_inclusive = _bound(declared.maximum)
@@ -396,7 +396,7 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
             self._attr_name = element_label(descriptor.fact_id, component)
         else:
             self._attr_translation_key, self._attr_translation_placeholders = translation
-        present_diagnostic(self, descriptor.fact_id)
+        present_diagnostic(self, descriptor.fact_id, descriptor.planes)
         self._consumer = None
         self.describe(descriptor)
         self._added = False
@@ -435,6 +435,7 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
         self._attr_native_unit_of_measurement = getattr(consumer, "_attr_native_unit_of_measurement", None)
         self._attr_device_class = getattr(consumer, "_attr_device_class", None)
         self._attr_state_class = getattr(consumer, "_attr_state_class", None)
+        self._attr_entity_category = getattr(consumer, "_attr_entity_category", None)
         if self._added:
             self._listen_to_consumer()
             self.async_write_ha_state()

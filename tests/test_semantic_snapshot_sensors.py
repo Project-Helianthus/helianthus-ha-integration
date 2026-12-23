@@ -874,6 +874,39 @@ def test_the_discovery_order_and_a_restart_never_change_the_one_entity_of_an_ele
     assert _shown(first) == _shown(second) == _shown(after_restart)
 
 
+@pytest.mark.parametrize("family", list(SHARED_WITH_CONSUMER))
+def test_the_discovery_order_never_changes_the_category_of_a_diagnostic_element_with_a_consumer(family):
+    """The consumer entity has no category, so the shared entity that follows it has none either."""
+    key, data, empty, row, resource = SHARED_WITH_CONSUMER[family]
+    record = _as_asset(readable(*row, number="36", exponent=0), "asset:observer", resource=resource)
+    pack = {"id": "helianthus.pack." + row[0], "version": row[1]}
+
+    def ref(element_id):
+        return {"id": element_id, "version": row[1], "owner": {"kind": "pack", "pack": pack}}
+
+    entry = dict.fromkeys(("ResourceKind", "Relation", "Dimension", "Service", "Capability", "Operation",
+                           "EffectRule", "KernelState", "Presentation", "Event"))
+    entry.update(Ref=ref(row[2]), ElementKind="fact", Disposition="member", Planes=["diagnostic"], Reason="",
+                 Tracking="", Admission={"Arm": "accepted_pack", "Evidence": ["fixture"], "ResearchReport": ""},
+                 Fact={"ValueKind": "quantity", "Symbols": None, "Aggregation": "not_applicable",
+                       "Direction": "not_applicable", "SignReference": None, "Qualifiers": None,
+                       "Subject": {"Status": "resolved", "Kind": "resource.inverter", "QualifierDimension": None,
+                                   "Dimension": ref(row[3])}})
+
+    graph_only, = entities_of_elements(setup([record], entries=[entry])[3])
+    assert str(graph_only._attr_entity_category).lower().endswith("diagnostic")
+
+    consumer = _Consumer(empty)
+    _, _, _, entities = setup([record], {key: consumer}, entries=[entry])
+    consumer.publish(data(Decimal(7)))
+    graph_first, = entities_of_elements(entities)
+    restarted, = entities_of_elements(setup([record], {key: _Consumer(data(Decimal(7)))}, entries=[entry])[3])
+    assert isinstance(graph_first, SemanticSnapshotSensor) and not isinstance(restarted, SemanticSnapshotSensor)
+    assert graph_first.native_value == restarted.native_value == Decimal(7)
+    assert getattr(graph_first, "_attr_entity_category", None) is None
+    assert getattr(restarted, "_attr_entity_category", None) is None
+
+
 def _stale(row):
     row["evaluation"]["facts"][0].update(freshness="stale")
 
