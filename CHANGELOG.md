@@ -8,7 +8,9 @@
   keep their shared sensors. A reply of the removed gateway runtime is refused.
   A charger that reports no configured current limit leaves that entity
   unavailable. An inverter state that the gateway withholds leaves the operating
-  state entity unavailable. Release this together with that gateway version.
+  state entity unavailable. A battery or charger with more than one source is
+  accepted, and one unusable charger reading makes only its own entity
+  unavailable. Release this together with that gateway version.
 
 - A charger that reports one total power has a power sensor in watts with the
   device class power and the state class measurement, visible by default. It

@@ -194,7 +194,7 @@ def _origin(value: object, context: str) -> str:
     for evidence in item["evidence"]: _digest(_map(evidence, {"owner", "kind", "digest", "contract", "access", "redaction"}, context)["digest"], context)
     return _text(item["origin_id"], context, 255)
 
-def _candidate(raw: object, index: int, expected_asset_ref: str, subjects: Mapping[str, frozenset[str]], source_identity: tuple[str, str, str, str]) -> tuple[StorageM2MFact | None, str, tuple[str, str, str], str]:
+def _candidate(raw: object, index: int, expected_asset_ref: str, subjects: Mapping[str, frozenset[str]], identities: frozenset[tuple[str, str, str, str]]) -> tuple[StorageM2MFact | None, str, tuple[str, str, str], str]:
     context = f"snapshot fact {index}"; envelope = _map(raw, {"asset_id", "key", "candidates", "conflicts", "revision"}, context)
     if envelope["asset_id"] != expected_asset_ref: raise StorageM2MProtocolError(f"invalid {context} asset")
     _text(envelope["revision"], f"{context} revision", 32)
@@ -213,10 +213,11 @@ def _candidate(raw: object, index: int, expected_asset_ref: str, subjects: Mappi
     if _key(candidate["key"], context) != semantic_key or not isinstance(candidate["evidence"], list) or not candidate["evidence"]: raise StorageM2MProtocolError(f"invalid {context}")
     origin_data = _map(candidate["origin"], {"origin_id", "kind", "evidence"}, f"{context} provenance", {"source_id", "source_epoch_id", "binding_id"})
     origin = _origin(origin_data, f"{context} provenance")
-    source_id, source_epoch_id, binding_id, driver_generation = source_identity
-    if origin_data.get("source_id") != source_id or origin_data.get("source_epoch_id") != source_epoch_id or origin_data.get("binding_id") != binding_id or candidate.get("binding_id") != binding_id or candidate.get("source_epoch_id") != source_epoch_id:
+    joins = (origin_data.get("source_id"), origin_data.get("source_epoch_id"), origin_data.get("binding_id"))
+    generations = {item[3] for item in identities if item[:3] == joins}
+    if not generations or candidate.get("binding_id") != joins[2] or candidate.get("source_epoch_id") != joins[1]:
         raise StorageM2MProtocolError(f"invalid {context} provenance")
-    if _driver_generation(candidate.get("driver_generation"), f"{context} driver generation") != driver_generation:
+    if _driver_generation(candidate.get("driver_generation"), f"{context} driver generation") not in generations:
         raise StorageM2MProtocolError(f"invalid {context} driver generation")
     revision = _text(candidate["revision"], f"{context} revision", 32)
     if mapping is None: return None, candidate_id, semantic_key, revision
@@ -243,32 +244,54 @@ def _error(payload: Mapping[str, Any]) -> None:
     raise StorageM2MRemoteError(code)
 
 
-def _identity(snapshot: Mapping[str, Any], expected_asset_ref: str, packs: frozenset[str]) -> tuple[str, str, str, str]:
-    """Verify the one configured asset is bound to one current SemReg source."""
+def _bindings(sources: list[object], bindings: list[object], expected_asset_ref: str) -> dict[str, tuple[tuple[str, str], str, bool]]:
+    """Join each binding to its source and record whether both are current."""
+    known_sources: dict[tuple[str, str], bool] = {}
+    for raw in sources:
+        source = _map(raw, {"source_id", "source_epoch_id", "protocol_id", "profile_id", "profile_version", "registry_evidence", "started_at", "state", "revision"}, "storage source")
+        source_key = (_text(source["source_id"], "storage source id", 256), _text(source["source_epoch_id"], "storage source epoch", 256))
+        if source_key in known_sources:
+            raise StorageM2MProtocolError("invalid storage identity")
+        _text(source["protocol_id"], "storage protocol", 256)
+        _text(source["profile_id"], "storage profile", 256)
+        _text(source["profile_version"], "storage profile version", 64)
+        _text(source["revision"], "storage source revision", 32)
+        known_sources[source_key] = source["state"] == "current"
+    known_bindings: dict[str, tuple[tuple[str, str], str, bool]] = {}
+    for raw in bindings:
+        binding = _map(raw, {"binding_id", "asset_id", "source_id", "source_epoch_id", "driver_generation", "native_resource", "state", "revision"}, "storage binding")
+        binding_id = _text(binding["binding_id"], "storage binding id", 256)
+        driver_generation = _driver_generation(binding["driver_generation"], "storage binding driver generation")
+        source_key = (_text(binding["source_id"], "storage binding source", 256), _text(binding["source_epoch_id"], "storage binding epoch", 256))
+        if binding["asset_id"] != expected_asset_ref or source_key not in known_sources or binding_id in known_bindings:
+            raise StorageM2MProtocolError("invalid storage identity")
+        _text(binding["revision"], "storage binding revision", 32)
+        known_bindings[binding_id] = (source_key, driver_generation, binding["state"] == "current" and known_sources[source_key])
+    return known_bindings
+
+
+def _identity(snapshot: Mapping[str, Any], expected_asset_ref: str, packs: frozenset[str]) -> frozenset[tuple[str, str, str, str]]:
+    """Return the current, qualified source bindings of the configured asset."""
     sources, bindings, links = snapshot["sources"], snapshot["bindings"], snapshot["identity_links"]
-    if not isinstance(sources, list) or not isinstance(bindings, list) or not isinstance(links, list) or len(sources) != 1 or len(bindings) != 1 or len(links) != 1:
+    if not isinstance(sources, list) or not isinstance(bindings, list) or not isinstance(links, list):
         raise StorageM2MProtocolError("invalid storage identity")
-    source = _map(sources[0], {"source_id", "source_epoch_id", "protocol_id", "profile_id", "profile_version", "registry_evidence", "started_at", "state", "revision"}, "storage source")
-    binding = _map(bindings[0], {"binding_id", "asset_id", "source_id", "source_epoch_id", "driver_generation", "native_resource", "state", "revision"}, "storage binding")
-    link = _map(links[0], {"asset_id", "binding_id", "state", "basis", "revision"}, "storage identity link", {"resource", "key"})
-    source_id = _text(source["source_id"], "storage source id", 256)
-    epoch_id = _text(source["source_epoch_id"], "storage source epoch", 256)
-    binding_id = _text(binding["binding_id"], "storage binding id", 256)
-    driver_generation = _driver_generation(
-        binding["driver_generation"], "storage binding driver generation"
-    )
-    if source["state"] != "current" or binding["asset_id"] != expected_asset_ref or binding["source_id"] != source_id or binding["source_epoch_id"] != epoch_id or binding["state"] != "current" or link["asset_id"] != expected_asset_ref or link["binding_id"] != binding_id or link["state"] != "qualified" or link.get("resource", next(iter(packs), None)) not in packs:
+    known_bindings = _bindings(sources, bindings, expected_asset_ref)
+    qualified: set[tuple[str, str, str, str]] = set()
+    for raw in links:
+        link = _map(raw, {"asset_id", "binding_id", "state", "basis", "revision"}, "storage identity link", {"resource", "key"})
+        binding_id = _text(link["binding_id"], "storage identity binding", 256)
+        if link["asset_id"] != expected_asset_ref or binding_id not in known_bindings:
+            raise StorageM2MProtocolError("invalid storage identity")
+        _text(link["revision"], "storage identity revision", 32)
+        if not isinstance(link["basis"], list) or not link["basis"]:
+            raise StorageM2MProtocolError("invalid storage identity basis")
+        _origin({"origin_id": "identity", "kind": "native_observation", "evidence": link["basis"]}, "storage identity basis")
+        source_key, driver_generation, current = known_bindings[binding_id]
+        if current and link["state"] == "qualified" and link.get("resource", next(iter(packs), None)) in packs:
+            qualified.add((*source_key, binding_id, driver_generation))
+    if not qualified:
         raise StorageM2MProtocolError("invalid storage identity")
-    _text(source["protocol_id"], "storage protocol", 256)
-    _text(source["profile_id"], "storage profile", 256)
-    _text(source["profile_version"], "storage profile version", 64)
-    _text(source["revision"], "storage source revision", 32)
-    _text(binding["revision"], "storage binding revision", 32)
-    _text(link["revision"], "storage identity revision", 32)
-    if not isinstance(link["basis"], list) or not link["basis"]:
-        raise StorageM2MProtocolError("invalid storage identity basis")
-    _origin({"origin_id": "identity", "kind": "native_observation", "evidence": link["basis"]}, "storage identity basis")
-    return source_id, epoch_id, binding_id, driver_generation
+    return frozenset(qualified)
 def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], keys: set[tuple[str, str, str]], published: set[tuple[str, str, str]]) -> None:
     item = _map(value, {"contract", "manifest", "snapshot_id", "revisions", "requested", "dispositions"}, "projection")
     if item["contract"] != "helianthus.semantic.projection/v1" or item["snapshot_id"] != snapshot_id or _revisions(item["revisions"], "projection revisions") != revisions: raise StorageM2MProtocolError("invalid projection binding")
@@ -335,8 +358,8 @@ def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> StorageM2
     if snapshot["contract"] != "helianthus.semantic.kernel/v1" or snapshot["asset_id"] != expected_asset_ref or not isinstance(snapshot["facts"], list) or len(snapshot["facts"]) > M2M_MAX_FACTS: raise StorageM2MProtocolError("invalid snapshot")
     snapshot_id, revisions = _text(snapshot["snapshot_id"], "snapshot id", 255), _revisions(snapshot["revisions"], "snapshot revisions")
     subjects = _subjects(snapshot["resources"])
-    source_identity = _identity(snapshot, expected_asset_ref, subjects[_PACK_DIMENSION])
-    candidates = [_candidate(raw, index, expected_asset_ref, subjects, source_identity) for index, raw in enumerate(snapshot["facts"])]
+    identities = _identity(snapshot, expected_asset_ref, subjects[_PACK_DIMENSION])
+    candidates = [_candidate(raw, index, expected_asset_ref, subjects, identities) for index, raw in enumerate(snapshot["facts"])]
     if len({key for _, _, key, _ in candidates}) != len(candidates): raise StorageM2MProtocolError("duplicate semantic fact key")
     bindings = {candidate_id: (key, revision) for _, candidate_id, key, revision in candidates}
     ids = set(bindings)

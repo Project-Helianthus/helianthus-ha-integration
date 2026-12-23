@@ -522,3 +522,45 @@ def test_each_identity_field_changes_the_unique_id(field) -> None:
     changed = {"entry": ("entry-2", *base[1:]), "element": (base[0], "storage.pack.voltage", base[2]),
                "pack": (*base[:2], ("pack", "resource:other"))}[field]
     assert storage_m2m.build_storage_unique_id(*changed) != storage_m2m.build_storage_unique_id(*base)
+
+
+def _add_second_source(payload):
+    """Bind the pack voltage to a second source of the same battery."""
+    snapshot = payload["data"]["semantic_storage_current"]["snapshot"]
+    source = deepcopy(snapshot["sources"][0]) | {"source_id": "source:second", "source_epoch_id": "epoch:second"}
+    binding = deepcopy(snapshot["bindings"][0]) | {
+        "binding_id": "binding:second", "source_id": "source:second",
+        "source_epoch_id": "epoch:second", "driver_generation": "7"}
+    link = deepcopy(snapshot["identity_links"][0]) | {"binding_id": "binding:second"}
+    snapshot["sources"].append(source)
+    snapshot["bindings"].append(binding)
+    snapshot["identity_links"].append(link)
+    candidate = snapshot["facts"][1]["candidates"][0]
+    candidate.update(binding_id="binding:second", source_epoch_id="epoch:second", driver_generation="7")
+    candidate["origin"].update(source_id="source:second", source_epoch_id="epoch:second", binding_id="binding:second")
+    return snapshot
+
+
+def test_a_battery_with_two_sources_publishes_the_facts_of_both() -> None:
+    payload = _payload()
+    _add_second_source(payload)
+    snapshot = storage_m2m.parse_m2m_response(payload, expected_asset_ref=ASSET)
+    assert [fact.fact_id for fact in snapshot.facts] == [definition[0] for definition in FACTS]
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda snapshot: snapshot["sources"].pop(),
+    lambda snapshot: snapshot["bindings"].pop(),
+    lambda snapshot: snapshot["identity_links"].pop(),
+    lambda snapshot: snapshot["sources"][1].update(state="retired"),
+    lambda snapshot: snapshot["bindings"][1].update(state="retired"),
+    lambda snapshot: snapshot["identity_links"][1].update(state="candidate"),
+    lambda snapshot: snapshot["identity_links"][1].update(resource="resource:absent"),
+    lambda snapshot: snapshot["facts"][1]["candidates"][0].update(driver_generation="1"),
+    lambda snapshot: snapshot["facts"][1]["candidates"][0]["origin"].update(source_id="source:growatt-bms-a"),
+])
+def test_a_shown_battery_fact_needs_a_qualified_binding_among_several(mutate) -> None:
+    payload = _payload()
+    mutate(_add_second_source(payload))
+    with pytest.raises(storage_m2m.StorageM2MProtocolError):
+        storage_m2m.parse_m2m_response(payload, expected_asset_ref=ASSET)

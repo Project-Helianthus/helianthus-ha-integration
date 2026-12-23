@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -151,7 +151,7 @@ def _origin(value: object, context: str) -> str:
 def _evidence_ref(value: object, context: str) -> None:
     _digest(_map(value, {"owner", "kind", "digest", "contract", "access", "redaction"}, context)["digest"], context)
 
-def _candidate(raw: object, index: int, expected_asset_ref: str, source_identity: tuple[str, str, str, str]) -> tuple[EVSEM2MFact | None, str, tuple[str, str, str], str]:
+def _candidate(raw: object, index: int, expected_asset_ref: str, identities: frozenset[tuple[str, str, str, str]]) -> tuple[EVSEM2MFact | None, str, tuple[str, str, str], str]:
     context = f"snapshot fact {index}"; envelope = _map(raw, {"asset_id", "key", "candidates", "conflicts", "revision"}, context)
     if envelope["asset_id"] != expected_asset_ref: raise EVSEM2MProtocolError(f"invalid {context} asset")
     _text(envelope["revision"], f"{context} revision", 32)
@@ -165,10 +165,11 @@ def _candidate(raw: object, index: int, expected_asset_ref: str, source_identity
         _evidence_ref(evidence, f"{context} evidence")
     origin_data = _map(candidate["origin"], {"origin_id", "kind", "evidence"}, f"{context} provenance", {"source_id", "source_epoch_id", "binding_id"})
     origin = _origin(origin_data, f"{context} provenance")
-    source_id, source_epoch_id, binding_id, driver_generation = source_identity
-    if origin_data.get("source_id") != source_id or origin_data.get("source_epoch_id") != source_epoch_id or origin_data.get("binding_id") != binding_id or candidate.get("binding_id") != binding_id or candidate.get("source_epoch_id") != source_epoch_id:
+    joins = (origin_data.get("source_id"), origin_data.get("source_epoch_id"), origin_data.get("binding_id"))
+    generations = {item[3] for item in identities if item[:3] == joins}
+    if not generations or candidate.get("binding_id") != joins[2] or candidate.get("source_epoch_id") != joins[1]:
         raise EVSEM2MProtocolError(f"invalid {context} provenance")
-    if _driver_generation(candidate.get("driver_generation"), f"{context} driver generation") != driver_generation:
+    if _driver_generation(candidate.get("driver_generation"), f"{context} driver generation") not in generations:
         raise EVSEM2MProtocolError(f"invalid {context} driver generation")
     revision = _text(candidate["revision"], f"{context} revision", 32)
     if mapping is None: return None, candidate_id, semantic_key, revision
@@ -193,34 +194,56 @@ def _error(payload: Mapping[str, Any]) -> None:
     raise EVSEM2MRemoteError(code)
 
 
-def _identity(snapshot: Mapping[str, Any], expected_asset_ref: str) -> tuple[str, str, str, str]:
-    """Verify the one configured asset is bound to one current SemReg source."""
+def _bindings(sources: list[object], bindings: list[object], expected_asset_ref: str) -> dict[str, tuple[tuple[str, str], str, bool]]:
+    """Join each binding to its source and record whether both are current."""
+    known_sources: dict[tuple[str, str], bool] = {}
+    for raw in sources:
+        source = _map(raw, {"source_id", "source_epoch_id", "protocol_id", "profile_id", "profile_version", "registry_evidence", "started_at", "state", "revision"}, "evse source")
+        source_key = (_text(source["source_id"], "evse source id", 256), _text(source["source_epoch_id"], "evse source epoch", 256))
+        if source_key in known_sources:
+            raise EVSEM2MProtocolError("invalid evse identity")
+        _evidence_ref(source["registry_evidence"], "evse registry evidence")
+        _text(source["protocol_id"], "evse protocol", 256)
+        _text(source["profile_id"], "evse profile", 256)
+        _text(source["profile_version"], "evse profile version", 64)
+        _text(source["revision"], "evse source revision", 32)
+        known_sources[source_key] = source["state"] == "current"
+    known_bindings: dict[str, tuple[tuple[str, str], str, bool]] = {}
+    for raw in bindings:
+        binding = _map(raw, {"binding_id", "asset_id", "source_id", "source_epoch_id", "driver_generation", "native_resource", "state", "revision"}, "evse binding")
+        binding_id = _text(binding["binding_id"], "evse binding id", 256)
+        driver_generation = _driver_generation(binding["driver_generation"], "evse binding driver generation")
+        source_key = (_text(binding["source_id"], "evse binding source", 256), _text(binding["source_epoch_id"], "evse binding epoch", 256))
+        if binding["asset_id"] != expected_asset_ref or source_key not in known_sources or binding_id in known_bindings:
+            raise EVSEM2MProtocolError("invalid evse identity")
+        _evidence_ref(binding["native_resource"], "evse binding resource")
+        _text(binding["revision"], "evse binding revision", 32)
+        known_bindings[binding_id] = (source_key, driver_generation, binding["state"] == "current" and known_sources[source_key])
+    return known_bindings
+
+
+def _identity(snapshot: Mapping[str, Any], expected_asset_ref: str) -> frozenset[tuple[str, str, str, str]]:
+    """Return the current, qualified source bindings of the configured asset."""
     sources, bindings, links = snapshot["sources"], snapshot["bindings"], snapshot["identity_links"]
-    if not isinstance(sources, list) or not isinstance(bindings, list) or not isinstance(links, list) or len(sources) != 1 or len(bindings) != 1 or len(links) != 1:
+    if not isinstance(sources, list) or not isinstance(bindings, list) or not isinstance(links, list):
         raise EVSEM2MProtocolError("invalid evse identity")
-    source = _map(sources[0], {"source_id", "source_epoch_id", "protocol_id", "profile_id", "profile_version", "registry_evidence", "started_at", "state", "revision"}, "evse source")
-    binding = _map(bindings[0], {"binding_id", "asset_id", "source_id", "source_epoch_id", "driver_generation", "native_resource", "state", "revision"}, "evse binding")
-    link = _map(links[0], {"asset_id", "binding_id", "state", "basis", "revision"}, "evse identity link", {"resource", "key"})
-    source_id = _text(source["source_id"], "evse source id", 256)
-    epoch_id = _text(source["source_epoch_id"], "evse source epoch", 256)
-    binding_id = _text(binding["binding_id"], "evse binding id", 256)
-    driver_generation = _driver_generation(
-        binding["driver_generation"], "evse binding driver generation"
-    )
-    if source["state"] != "current" or binding["asset_id"] != expected_asset_ref or binding["source_id"] != source_id or binding["source_epoch_id"] != epoch_id or binding["state"] != "current" or link["asset_id"] != expected_asset_ref or link["binding_id"] != binding_id or link["state"] != "qualified":
+    known_bindings = _bindings(sources, bindings, expected_asset_ref)
+    qualified: set[tuple[str, str, str, str]] = set()
+    for raw in links:
+        link = _map(raw, {"asset_id", "binding_id", "state", "basis", "revision"}, "evse identity link", {"resource", "key"})
+        binding_id = _text(link["binding_id"], "evse identity binding", 256)
+        if link["asset_id"] != expected_asset_ref or binding_id not in known_bindings:
+            raise EVSEM2MProtocolError("invalid evse identity")
+        _text(link["revision"], "evse identity revision", 32)
+        if not isinstance(link["basis"], list) or not link["basis"]:
+            raise EVSEM2MProtocolError("invalid evse identity basis")
+        _origin({"origin_id": "identity", "kind": "native_observation", "evidence": link["basis"]}, "evse identity basis")
+        source_key, driver_generation, current = known_bindings[binding_id]
+        if current and link["state"] == "qualified":
+            qualified.add((*source_key, binding_id, driver_generation))
+    if not qualified:
         raise EVSEM2MProtocolError("invalid evse identity")
-    _evidence_ref(source["registry_evidence"], "evse registry evidence")
-    _evidence_ref(binding["native_resource"], "evse binding resource")
-    _text(source["protocol_id"], "evse protocol", 256)
-    _text(source["profile_id"], "evse profile", 256)
-    _text(source["profile_version"], "evse profile version", 64)
-    _text(source["revision"], "evse source revision", 32)
-    _text(binding["revision"], "evse binding revision", 32)
-    _text(link["revision"], "evse identity revision", 32)
-    if not isinstance(link["basis"], list) or not link["basis"]:
-        raise EVSEM2MProtocolError("invalid evse identity basis")
-    _origin({"origin_id": "identity", "kind": "native_observation", "evidence": link["basis"]}, "evse identity basis")
-    return source_id, epoch_id, binding_id, driver_generation
+    return frozenset(qualified)
 def _projection(value: object, snapshot_id: str, revisions: tuple[str, ...], keys: set[tuple[str, str, str]], published: set[tuple[str, str, str]]) -> None:
     item = _map(value, {"contract", "manifest", "snapshot_id", "revisions", "requested", "dispositions"}, "projection")
     if item["contract"] != "helianthus.semantic.projection/v1" or item["snapshot_id"] != snapshot_id or _revisions(item["revisions"], "projection revisions") != revisions: raise EVSEM2MProtocolError("invalid projection binding")
@@ -264,8 +287,8 @@ def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> EVSEM2MSn
     snapshot = _map(current["snapshot"], {"contract", "snapshot_id", "asset_id", "revisions", "evaluated_at", "evaluate_monotonic", "sources", "bindings", "identity_links", "facts", "services", "capabilities", "fences", "cursors"}, "snapshot", {"retained_observations", "resources", "relations", "relation_absences"})
     if snapshot["contract"] != "helianthus.semantic.kernel/v1" or snapshot["asset_id"] != expected_asset_ref or not isinstance(snapshot["facts"], list) or len(snapshot["facts"]) > M2M_MAX_FACTS: raise EVSEM2MProtocolError("invalid snapshot")
     snapshot_id, revisions = _text(snapshot["snapshot_id"], "snapshot id", 255), _revisions(snapshot["revisions"], "snapshot revisions")
-    source_identity = _identity(snapshot, expected_asset_ref)
-    candidates = [_candidate(raw, index, expected_asset_ref, source_identity) for index, raw in enumerate(snapshot["facts"])]
+    identities = _identity(snapshot, expected_asset_ref)
+    candidates = [_candidate(raw, index, expected_asset_ref, identities) for index, raw in enumerate(snapshot["facts"])]
     if len({key for _, _, key, _ in candidates}) != len(candidates): raise EVSEM2MProtocolError("duplicate semantic fact key")
     bindings = {candidate_id: (key, revision) for _, candidate_id, key, revision in candidates}
     ids = set(bindings)
@@ -283,12 +306,10 @@ def parse_m2m_response(payload: object, *, expected_asset_ref: str) -> EVSEM2MSn
     facts: list[EVSEM2MFact] = []; published = set()
     for fact, cid, semantic_key, _ in (row for row in candidates if row[2][0] in _FACTS):
         if fact is None:
-            raise EVSEM2MProtocolError("unsupported evse fact")
+            continue
         freshness, availability = states[cid]
-        if freshness != "fresh" or availability != "available":
-            raise EVSEM2MProtocolError("stale or unavailable EVSE report")
         published.add(semantic_key)
-        facts.append(EVSEM2MFact(fact.fact_id, fact.dimension, fact.value, fact.coefficient, fact.scale, fact.unit, fact.quality, "AVAILABLE" if availability == "available" else "UNAVAILABLE", freshness.upper(), fact.freshness_policy, fact.origin_ref))
+        facts.append(replace(fact, availability="AVAILABLE" if availability == "available" else "UNAVAILABLE", freshness=freshness.upper()))
     if len({fact.key for fact in facts}) != len(facts): raise EVSEM2MProtocolError("duplicate mapped fact")
     _projection(current["projection"], snapshot_id, revisions, {key for _, _, key, _ in candidates}, published)
     facts.sort(key=lambda fact: (tuple(_FACTS).index(fact.fact_id), fact.dimension))

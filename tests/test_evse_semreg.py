@@ -228,9 +228,8 @@ def test_persisted_entity_identity_keeps_the_evse_or_connector_dimension() -> No
     lambda value: value["data"]["semantic_evse_current"]["snapshot"]["identity_links"][0].update(state="candidate"),
     lambda value: value["data"]["semantic_evse_current"]["snapshot"]["facts"][0]["candidates"][0]["origin"].update(binding_id="binding:other"),
     lambda value: value["data"]["semantic_evse_current"]["projection"]["manifest"].update(mapping_revision="2"),
-    lambda value: value["data"]["semantic_evse_current"]["evaluation"]["facts"][0].update(freshness="stale"),
 ])
-def test_identity_provenance_manifest_and_stale_reports_fail_closed(mutate) -> None:
+def test_identity_provenance_and_manifest_faults_fail_closed(mutate) -> None:
     value = payload()
     mutate(value)
     with pytest.raises(evse_m2m.EVSEM2MProtocolError):
@@ -349,3 +348,96 @@ def test_a_known_configured_current_is_unavailable_when_the_reply_holds_none() -
     entity = sensor_platform.HelianthusEVSEM2MSensor(
         coordinator=coordinator, entry_id="entry-1", asset_ref=asset, descriptor=descriptor, device=None)
     assert entity.available is False and entity.native_value is None
+
+
+def _charger_entities(value: dict) -> dict:
+    """Refresh a coordinator from a healthy reply and then from the given one."""
+    from test_sensor import sensor_platform
+
+    replies = [payload(), value]
+
+    class Client:
+        async def async_current_snapshot(self):
+            return evse_m2m.parse_m2m_response(replies.pop(0), expected_asset_ref=ASSET)
+
+    async def persist(_descriptors):
+        return None
+
+    coordinator = evse_m2m.HelianthusEVSEM2MCoordinator(
+        hass=object(), client=Client(), scan_interval=60, entry_id="entry-1",
+        asset_ref=ASSET, descriptors=(), persist_descriptors=persist)
+    for _ in range(2):
+        coordinator.data = asyncio.run(coordinator._async_update_data())
+    assert coordinator.data.source_available and coordinator.data.error is None
+    return {
+        descriptor.fact_id: sensor_platform.HelianthusEVSEM2MSensor(
+            coordinator=coordinator, entry_id="entry-1", asset_ref=ASSET, descriptor=descriptor, device=None)
+        for descriptor in coordinator.data.descriptors
+    }
+
+
+def _evaluated(**change):
+    return lambda current: current["evaluation"]["facts"][1].update(change)
+
+
+def _quality(**change):
+    return lambda current: current["snapshot"]["facts"][1]["candidates"][0]["quality"].update(change)
+
+
+@pytest.mark.parametrize("mutate", [
+    _evaluated(freshness="stale"), _evaluated(freshness="expired"),
+    _evaluated(effective_availability="unavailable"), _evaluated(effective_availability="degraded"),
+    _evaluated(effective_availability="withdrawn"), _quality(qualification="unqualified"),
+    _quality(promotion="candidate"), _quality(validity="invalid"), _quality(availability="unavailable"),
+    _quality(freshness="stale"),
+])
+def test_one_unusable_charger_fact_makes_only_its_own_entity_unavailable(mutate) -> None:
+    value = payload()
+    mutate(value["data"]["semantic_evse_current"])
+    entities = _charger_entities(value)
+    configured = entities["evse.limit.configured_current"]
+    allocated = entities["evse.limit.allocated_current"]
+    assert (configured.available, configured.native_value) == (True, 48)
+    assert (allocated.available, allocated.native_value) == (False, None)
+
+
+def add_second_source(value: dict) -> None:
+    """Bind the allocated current to a second source of the same charger."""
+    current = value["data"]["semantic_evse_current"]
+    snapshot = current["snapshot"]
+    source = deepcopy(snapshot["sources"][0]) | {"source_id": "source:second", "source_epoch_id": "epoch:second"}
+    binding = deepcopy(snapshot["bindings"][0]) | {
+        "binding_id": "binding:second", "source_id": "source:second",
+        "source_epoch_id": "epoch:second", "driver_generation": "7"}
+    link = deepcopy(snapshot["identity_links"][0]) | {"binding_id": "binding:second"}
+    snapshot["sources"].append(source)
+    snapshot["bindings"].append(binding)
+    snapshot["identity_links"].append(link)
+    candidate = snapshot["facts"][1]["candidates"][0]
+    candidate.update(binding_id="binding:second", source_epoch_id="epoch:second", driver_generation="7")
+    candidate["origin"].update(source_id="source:second", source_epoch_id="epoch:second", binding_id="binding:second")
+
+
+def test_a_charger_with_two_sources_publishes_the_facts_of_both() -> None:
+    value = payload()
+    add_second_source(value)
+    snapshot = evse_m2m.parse_m2m_response(value, expected_asset_ref=ASSET)
+    assert [fact.value for fact in snapshot.facts] == [48, 32]
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda snapshot: snapshot["sources"].pop(),
+    lambda snapshot: snapshot["bindings"].pop(),
+    lambda snapshot: snapshot["identity_links"].pop(),
+    lambda snapshot: snapshot["sources"][1].update(state="retired"),
+    lambda snapshot: snapshot["bindings"][1].update(state="retired"),
+    lambda snapshot: snapshot["identity_links"][1].update(state="candidate"),
+    lambda snapshot: snapshot["facts"][1]["candidates"][0].update(driver_generation="1"),
+    lambda snapshot: snapshot["facts"][1]["candidates"][0]["origin"].update(source_id="source:tesla-wc3-a"),
+])
+def test_a_shown_charger_fact_needs_a_qualified_binding_among_several(mutate) -> None:
+    value = payload()
+    add_second_source(value)
+    mutate(value["data"]["semantic_evse_current"]["snapshot"])
+    with pytest.raises(evse_m2m.EVSEM2MProtocolError):
+        evse_m2m.parse_m2m_response(value, expected_asset_ref=ASSET)

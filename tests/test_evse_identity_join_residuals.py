@@ -70,8 +70,8 @@ def _identity_join_identity_snapshot(generation: str = "1") -> dict:
     }
 
 
-def _identity_join_expected_identity(generation: str = "1") -> tuple[str, str, str, str]:
-    return "source:evse-a", "epoch:one", "binding:one", generation
+def _identity_join_expected_identity(generation: str = "1") -> frozenset[tuple[str, str, str, str]]:
+    return frozenset({("source:evse-a", "epoch:one", "binding:one", generation)})
 
 
 def _identity_join_public_payload(generation: str = "1") -> dict:
