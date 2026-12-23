@@ -259,6 +259,11 @@ show the fact of the joined resource when the graph has one:
 | --- | --- |
 | Zone thermostat, room temperature | `thermal.measurement.air_temperature` |
 | Zone thermostat, room humidity | `thermal.measurement.humidity` |
+| Zone thermostat, HVAC mode (off, auto) | `thermal.mode.zone` |
+| Zone thermostat, quick veto preset and `quick_veto` | `thermal.hold.state` |
+| Zone thermostat, `quick_veto_setpoint_c` | `thermal.hold.setpoint` |
+| Zone thermostat, `quick_veto_duration_h` | `thermal.hold.duration` |
+| Hot water, target temperature | `thermal.setpoint.dhw_temperature_setpoint` |
 | Circuit flow temperature | `thermal.measurement.circuit_flow_temperature` |
 | Outdoor temperature | `thermal.measurement.outdoor_air_temperature` |
 | System flow temperature | `thermal.measurement.system_flow_temperature` |
@@ -273,17 +278,44 @@ entity unavailable; the driver value does not replace it. A refused humidity
 leaves the thermostat available without a humidity. A quantity without a fact,
 and a record without a `resource_id`, keep the driver value.
 
+The quick veto facts do not decide the availability of the thermostat. A refused
+`thermal.hold.setpoint` or `thermal.hold.duration` leaves its attribute out. A
+refused `thermal.hold.state` leaves out `quick_veto`; when the driver reports a
+quick veto, the thermostat then has no preset, and a setting still goes where
+the driver says the zone is.
+
+The graph has no word for the manual zone mode. Without a zone mode fact, or
+with a graph mode that the thermostat does not have, the thermostat shows the
+driver mode. When the graph reports that no quick veto runs and the driver still
+reports one, the preset is `manual` in the heat mode and `schedule` otherwise.
+
 A fact that an existing entity shows gets no shared sensor. The other
 maintenance and overrun facts are diagnostic entities. A source can withdraw an
 overrun fact when the overrun ends; its entity is then unavailable.
 
 ### Settings
 
-| Setting | Operation |
+Every setting of the thermostat, the water heater and the other heating entities
+uses one of these paths. A shared operation is used when the joined resource has
+its capability; otherwise the driver method is used.
+
+| Setting | Path |
 | --- | --- |
 | Zone temperature outside quick veto (the manual setpoint) | `thermal.operation.set_temperature` |
+| Zone temperature during quick veto | `thermal.operation.set_hold`: state `on` and the setpoint |
+| Zone mode off or auto: HVAC mode `off` or `auto`, preset `schedule` | `thermal.operation.set_zone_mode` |
+| Zone mode manual: preset `manual`, HVAC mode `heat`, `cool` or `heat_cool` | Driver method; the graph has no word for this mode |
+| Start of a quick veto: preset `quickveto` | `thermal.operation.set_hold`: state `on`, the setpoint and, for a zone with a duration fact, the duration |
+| End of a quick veto: preset `schedule` or `manual` during a quick veto | `thermal.operation.set_hold`: state `off`, after the zone mode. Without the capability, the zone mode write alone, as before |
+| Holiday: preset `away`, and its cancellation by preset `schedule` or `manual` | Driver method; there is no shared operation |
 | Hot-water operation mode | `thermal.operation.set_dhw_mode` |
+| Hot-water target temperature | `thermal.operation.set_dhw_temperature` |
 | Boiler flow maximum for heating | `thermal.operation.set_heat_generator_heating_flow_temperature_maximum` |
+| Boiler flow maximum for hot water, partial load powers, installer texts and menu code | Driver method |
+| Circuit numbers, room temperature control and cooling switch | Driver method |
+| System numbers, maintenance date and installer texts | Driver method |
+| Schedule helpers that switch a zone or hot water to the auto mode | Driver method |
+| Cylinder numbers and solar switches | Read-only; no write |
 
 The integration reads the snapshot of the asset just before it sends a setting.
 When the joined resource has the capability in that snapshot, it sends one
@@ -295,15 +327,18 @@ operation was sent.
 - `protocol_ack` and `readback_confirmed` complete the action.
 - A refusal, a failure, a timeout, or a result that confirms nothing is
   reported as an error of the action, and nothing more is sent.
+- One action can change two settings: a holiday cancellation or a zone mode, and
+  then the end of a quick veto. The driver writes come first. The end of the
+  quick veto is sent only after the zone mode succeeded.
 
 ### Quantities that stay native
 
 - Calendars, schedules and the schedule actions. They belong to the device of
   the joined zone or hot-water resource.
 - Error and service history (B503).
-- The zone setpoint, zone mode, quick veto, holiday and hot-water setpoint. The
-  graph has the manual zone setpoint, not the effective one that the thermostat
-  shows.
+- The zone setpoint. The graph has the manual zone setpoint, not the effective
+  one that the thermostat shows.
+- The holiday, the manual zone mode and the end time of a quick veto.
 - The zone valve position. Its fact belongs to a terminal unit, and no published
   relation or `resource_id` joins that resource to the zone record.
 - Every quantity without a semantic fact.
@@ -343,7 +378,9 @@ the operation gives the argument, and the argument gives the control:
   or its availability is not `available` or `degraded`.
 - A change sends one `semantic_operation`, as [Settings](#settings) describes.
   A resource without the capability has no other write path.
-- A setting that an existing heating entity offers gets no second control.
+- A setting that an existing heating entity offers gets no second control. The
+  quick veto is the exception: a zone with that capability also has a select for
+  `thermal.hold.state`.
 - A quantity is shown in the unit of [Units and classes](#units-and-classes)
   and sent in the wire unit.
 - Only the argument of the operation is sent. A device that needs a further

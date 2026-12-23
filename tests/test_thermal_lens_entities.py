@@ -659,7 +659,7 @@ def test_the_join_uses_only_the_resource_that_the_record_names():
     assert installed.entity(f"climate.{ENTRY}-zone-zone-2").current_temperature == 21.4375
 
 
-def test_setpoints_modes_and_the_valve_stay_native():
+def test_the_zone_setpoint_and_the_valve_stay_native():
     installed = Installation(installation()).set_up()
     climate = installed.entity(CLIMATE)
     assert climate.target_temperature == 20.0 and climate.hvac_mode == "auto"

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The thermostat sends the zone modes off and auto, and the start and end of a
+  quick veto, as shared operations, and the water heater its target temperature,
+  when the installation offers them. The manual zone mode and holidays keep the
+  driver method. Both entities show the zone mode, the quick veto and the
+  hot-water target temperature from the semantic graph when it has them. The
+  quick veto facts of a shown zone no longer create shared sensors. Unique IDs,
+  modes, presets and temperature steps do not change.
+
 - The inverter, battery and charger machine-to-machine consumers read the
   replies of a gateway that serves Modbus through the registered drivers. Their
   entities, units and unique IDs do not change. Other elements of those replies

@@ -59,6 +59,14 @@ ZONE_TEMPERATURE = OperationSetting(
     "thermal.setpoint.temperature_setpoint")
 DHW_MODE_SETTING = OperationSetting(
     "thermal.capability.set_dhw_mode", "thermal.operation.set_dhw_mode", "thermal.mode.dhw")
+ZONE_MODE_SETTING = OperationSetting(
+    "thermal.capability.set_zone_mode", "thermal.operation.set_zone_mode", "thermal.mode.zone")
+# The quick veto. Its duration and setpoint are parameters of the same request.
+ZONE_HOLD_SETTING = OperationSetting(
+    "thermal.capability.set_hold", "thermal.operation.set_hold", "thermal.hold.state")
+DHW_TEMPERATURE_SETTING = OperationSetting(
+    "thermal.capability.set_dhw_temperature", "thermal.operation.set_dhw_temperature",
+    "thermal.setpoint.dhw_temperature_setpoint")
 HEATING_FLOW_MAXIMUM_SETTING = OperationSetting(
     "thermal.capability.set_heat_generator_heating_flow_temperature_maximum",
     "thermal.operation.set_heat_generator_heating_flow_temperature_maximum",
@@ -81,11 +89,21 @@ def quantity_value(number: Decimal, unit: str) -> dict[str, Any]:
                    "exponent10": exponent}, "unit": unit}}
 
 
+def temperature_value(celsius: float) -> dict[str, Any]:
+    """Return degrees Celsius as an exact kelvin quantity."""
+    return quantity_value(to_wire(Decimal(str(celsius)), UnitConversion.KELVIN_POINT_TO_CELSIUS), "unit.kelvin")
+
+
+def duration_value(hours: float) -> dict[str, Any]:
+    """Return hours as an exact quantity in seconds."""
+    return quantity_value(Decimal(str(hours)) * 3600, "unit.second")
+
+
 def _wire_value(setting: OperationSetting, value: float | str) -> dict[str, Any]:
     """Return a mode as a symbol of its field, and degrees Celsius as an exact kelvin quantity."""
     if isinstance(value, str):
         return symbol_value(setting.argument, value)
-    return quantity_value(to_wire(Decimal(str(value)), UnitConversion.KELVIN_POINT_TO_CELSIUS), "unit.kelvin")
+    return temperature_value(value)
 
 
 def _joined_asset(read: SemanticRead | None, record: NativeRecord) -> tuple[str, str] | None:
@@ -121,7 +139,8 @@ def _capability(
 
 
 def _request(
-    snapshot: Mapping[str, Any], capability: Mapping[str, Any], setting: OperationSetting, value: Mapping[str, Any],
+    snapshot: Mapping[str, Any], capability: Mapping[str, Any], setting: OperationSetting,
+    values: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, Any]:
     definition = capability["definition"]
     return {
@@ -129,7 +148,7 @@ def _request(
         "binding_id": capability["binding_id"],
         "capability_instance_id": capability["instance_id"],
         "operation": {"pack": dict(definition["pack"]), "id": setting.operation, "version": definition["version"]},
-        "arguments": [{"id": setting.argument, "value": dict(value)}],
+        "arguments": [{"id": name, "value": dict(values[name])} for name in sorted(values)],
         "expected_semantic_revision": snapshot["revisions"]["semantic"],
         "expected_capability_revision": snapshot["revisions"]["capabilities"],
         "expected_capability_instance_revision": capability["revision"],
@@ -179,7 +198,7 @@ def _report(result: Mapping[str, Any]) -> None:
 
 async def async_send_operation(
     coordinator: SemanticSnapshotCoordinator, client: Any, resource_id: str, asset_id: str,
-    setting: OperationSetting, value: Mapping[str, Any],
+    setting: OperationSetting, value: Mapping[str, Any], parameters: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> bool:
     """Send one wire value to the capability of a resource as a semantic operation.
 
@@ -189,18 +208,19 @@ async def async_send_operation(
     confirmation raises.
     """
     read = coordinator.data
+    values = {setting.argument: value, **(parameters or {})}
     snapshot = await _read_snapshot(client, asset_id)
     capability = _capability(read, snapshot, resource_id, setting)
     if capability is None:
         return False
-    result = await _send(client, _request(snapshot, capability, setting, value))
+    result = await _send(client, _request(snapshot, capability, setting, values))
     if _revision_conflict(result):
         _LOGGER.debug("Semantic operation %s: revision conflict, reading the snapshot again", setting.operation)
         snapshot = await _read_snapshot(client, asset_id)
         capability = _capability(read, snapshot, resource_id, setting)
         if capability is None:
             raise HomeAssistantError("Helianthus write failed: the resource no longer has the capability")
-        result = await _send(client, _request(snapshot, capability, setting, value))
+        result = await _send(client, _request(snapshot, capability, setting, values))
     _report(result)
     await coordinator.async_request_refresh()
     return True
@@ -208,6 +228,7 @@ async def async_send_operation(
 
 async def async_send_setting(
     runtime: HelianthusRuntime | None, record: NativeRecord, setting: OperationSetting, value: float | str,
+    parameters: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> bool:
     """Send one heating setting of the joined resource as a semantic operation.
 
@@ -221,4 +242,4 @@ async def async_send_setting(
     if joined is None:
         return False
     return await async_send_operation(
-        coordinator, runtime.connection.client, *joined, setting, _wire_value(setting, value))
+        coordinator, runtime.connection.client, *joined, setting, _wire_value(setting, value), parameters)

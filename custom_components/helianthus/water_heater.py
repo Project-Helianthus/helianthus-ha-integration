@@ -19,8 +19,10 @@ from .device_ids import dhw_identifier
 from .entity_updates import async_write_entity_state_if_enabled
 from .graphql import GraphQLClient, GraphQLClientError, GraphQLResponseError
 from .semantic_freshness import semantic_target_available, semantic_target_is_stale
-from .semantic_operations import DHW_MODE_SETTING, async_send_setting
-from .thermal_lens_entities import DHW_MODE, DHW_RECORD, DHW_TEMPERATURE, LensJoinedEntity, ResourceLens
+from .semantic_operations import DHW_MODE_SETTING, DHW_TEMPERATURE_SETTING, async_send_setting
+from .thermal_lens_entities import (
+    DHW_MODE, DHW_RECORD, DHW_SETPOINT, DHW_TEMPERATURE, LensJoinedEntity, ResourceLens,
+)
 
 if TYPE_CHECKING:
     from .entry_runtime import HelianthusConfigEntry, HelianthusRuntime
@@ -83,7 +85,7 @@ async def async_setup_entry(
 class HelianthusDhwWaterHeater(LensJoinedEntity, CoordinatorEntity, WaterHeaterEntity):
     """DHW water heater entity."""
 
-    _lens_elements = (DHW_TEMPERATURE, DHW_MODE)
+    _lens_elements = (DHW_TEMPERATURE, DHW_MODE, DHW_SETPOINT)
 
     _attr_has_entity_name = True
     _attr_icon = "mdi:water-boiler"
@@ -156,7 +158,7 @@ class HelianthusDhwWaterHeater(LensJoinedEntity, CoordinatorEntity, WaterHeaterE
 
     @property
     def target_temperature(self) -> float | None:
-        value = self._dhw_config().get("dhw_temperature_setpoint")
+        value = self._lens.value(DHW_SETPOINT, self._dhw_config().get("dhw_temperature_setpoint"))
         return float(value) if value is not None else None
 
     @property
@@ -209,7 +211,10 @@ class HelianthusDhwWaterHeater(LensJoinedEntity, CoordinatorEntity, WaterHeaterE
         if value is None:
             raise HomeAssistantError("temperature is required")
         payload = list(struct.pack("<f", float(value)))
-        await self._write_ext_register(_DHW_TARGET_TEMP_ADDR, payload)
+        self._assert_dhw_writable()
+        if not await async_send_setting(self._runtime, DHW_RECORD, DHW_TEMPERATURE_SETTING, float(value)):
+            await self._write_ext_register(_DHW_TARGET_TEMP_ADDR, payload)
+            await self._lens.async_refresh()
         await self.coordinator.async_request_refresh()
 
     async def async_set_operation_mode(self, operation_mode: str) -> None:
