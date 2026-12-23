@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from semantic_graph_fixtures import equipment_of
+from semantic_graph_fixtures import equipment_of, recorded_reply
 from test_semantic_snapshot_client import value
 from test_semantic_snapshot_sensors import _legacy, readable, refresh, setup, shared
 from custom_components.helianthus.semantic_snapshot import normalize_semantic_snapshot
@@ -23,6 +23,8 @@ FIXTURE = Path(__file__).parent / "fixtures" / "gateway_semantic_snapshot_evse.j
 EVSE_PACK = "helianthus.pack.evse"
 CONFIGURED = "evse.limit.configured_current"
 ALLOCATED = "evse.limit.allocated_current"
+PHASE_POWER = "evse.ac.active_power"
+TOTAL_POWER = "evse.ac.total_active_power"
 
 
 def recorded():
@@ -189,3 +191,77 @@ def test_withheld_evaluation_is_unavailable_never_zero(fact_id, freshness, avail
     assert not sensors[fact_id].available and sensors[fact_id].native_value is None
     other, = [s for f, s in sensors.items() if f != fact_id]
     assert other.available and other.native_value is not None
+
+
+def watts(coefficient, exponent=0):
+    return value("quantity", {"unit": "unit.watt",
+                              "number": {"coefficient": coefficient, "exponent10": exponent}})
+
+
+def with_total_power(record, fact_value):
+    """Publish the total power of the charger, which the recorded projection does not request."""
+    record = deepcopy(record)
+    projection = record["projection"]
+    projection["requested"].append({"item_id": TOTAL_POWER, "kind": "fact"})
+    projection["dispositions"].append({"item_id": TOTAL_POWER, "kind": "fact"})
+    for section in ("requested", "dispositions"):
+        projection[section].sort(key=lambda item: (item["kind"], item["item_id"]))
+    return with_fact(record, TOTAL_POWER, "evse.dimension.evse", "evse-a", fact_value)
+
+
+def served_catalog():
+    recorded_catalog = json.loads(recorded_reply("semantic_element_catalog"))
+    return {"entries": recorded_catalog["entries"], "field_metadata": recorded_catalog["field_metadata"]}
+
+
+@pytest.mark.parametrize("graph", [served_catalog, dict], ids=["served catalog", "static declaration"])
+def test_total_power_is_one_enabled_power_sensor_on_the_charger_device(graph):
+    record = with_total_power(recorded(), watts("74", 2))
+    client, coordinator, _, entities = setup([record], **graph())
+    sensor, = [e for e in shared(entities) if e.descriptor.fact_id == TOTAL_POWER]
+    assert sensor.available and sensor.native_value == Decimal(7400)
+    assert (sensor._attr_native_unit_of_measurement, sensor._attr_device_class, sensor._attr_state_class) == (
+        "W", "power", "measurement")
+    assert sensor._attr_entity_registry_visible_default is True
+    assert getattr(sensor, "_attr_entity_registry_enabled_default", True) is True
+    assert sensor.device_info["identifiers"] == {
+        resource_device_identifier("entry-1", equipment_of(record["asset_id"]))}
+    assert sensor._attr_unique_id == resource_entity_unique_id(
+        "entry-1", "evse-a", TOTAL_POWER, _fact(record, TOTAL_POWER)["key"]["dimensions"])
+    # The element is signed and the pack declares no bounds.
+    for coefficient, exponent in (("-125", -1), ("3", 8)):
+        client.payload = {"semantic_snapshot": {"assets": [
+            with_total_power(recorded(), watts(coefficient, exponent))]}}
+        refresh(coordinator)
+        assert sensor.native_value == Decimal(coefficient).scaleb(exponent)
+
+
+@pytest.mark.parametrize("later", [
+    lambda: with_total_power(recorded(), None),
+    recorded,
+], ids=["a fact without a value", "no fact"])
+def test_total_power_without_a_value_shows_no_value_and_not_zero(later):
+    record = with_total_power(recorded(), watts("74", 2))
+    client, coordinator, _, entities = setup([record], **served_catalog())
+    sensor, = [e for e in shared(entities) if e.descriptor.fact_id == TOTAL_POWER]
+    client.payload = {"semantic_snapshot": {"assets": [later()]}}
+    refresh(coordinator)
+    assert coordinator.last_update_success, coordinator.last_exception
+    assert not sensor.available and sensor.native_value is None
+    client.payload = {"semantic_snapshot": {"assets": [record]}}
+    refresh(coordinator)
+    assert sensor.available and sensor.native_value == Decimal(7400)
+
+
+def test_phase_power_keeps_its_own_sensor_beside_the_total():
+    phase_only = with_fact(recorded(), PHASE_POWER, "evse.dimension.phase", "phase-a", watts("23", 2))
+    before, = [e for e in shared(setup([phase_only], **served_catalog())[3])
+               if e.descriptor.fact_id == PHASE_POWER]
+    both = with_total_power(phase_only, watts("74", 2))
+    sensors = {e.descriptor.fact_id: e for e in shared(setup([both], **served_catalog())[3])}
+    assert set(sensors) == {CONFIGURED, ALLOCATED, PHASE_POWER, TOTAL_POWER}
+    after = sensors[PHASE_POWER]
+    assert after.native_value == before.native_value == Decimal(2300)
+    assert after.descriptor == before.descriptor
+    assert after._attr_unique_id == before._attr_unique_id != sensors[TOTAL_POWER]._attr_unique_id
+    assert after.device_info == before.device_info

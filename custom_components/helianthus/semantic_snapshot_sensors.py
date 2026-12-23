@@ -132,6 +132,7 @@ DESCRIPTORS = (
     _sensor_descriptor('helianthus.pack.evse', '1.0.0', 'evse.ac.voltage', 'evse.dimension.phase', 'unit.volt', False, '0e0', '1e3', ()),
     _sensor_descriptor('helianthus.pack.evse', '1.0.0', 'evse.ac.current', 'evse.dimension.phase', 'unit.ampere', False, '0e0', '1e3', ()),
     _sensor_descriptor('helianthus.pack.evse', '1.0.0', 'evse.ac.active_power', 'evse.dimension.phase', 'unit.watt', False, '-1e7', '1e7', ()),
+    _sensor_descriptor('helianthus.pack.evse', '1.0.0', 'evse.ac.total_active_power', 'evse.dimension.evse', 'unit.watt', False),
     _sensor_descriptor('helianthus.pack.evse', '1.0.0', 'evse.ac.frequency', 'evse.dimension.evse', 'unit.hertz', False, '0e0', '1e3', ()),
     _sensor_descriptor('helianthus.pack.evse', '1.0.0', 'evse.energy.session', 'evse.dimension.session', 'unit.joule', False, '0e0', '36e17', conversion=UnitConversion.JOULE_TO_KILOWATT_HOUR),
     _sensor_descriptor('helianthus.pack.evse', '1.0.0', 'evse.energy.lifetime', 'evse.dimension.meter', 'unit.joule', False, '0e0', '36e17', conversion=UnitConversion.JOULE_TO_KILOWATT_HOUR),

@@ -68,6 +68,7 @@ _PRESENTATION = {
     'evse.ac.voltage': HaPresentation('V', 'voltage', 'measurement'),
     'evse.ac.current': HaPresentation('A', 'current', 'measurement'),
     'evse.ac.active_power': HaPresentation('W', 'power', 'measurement'),
+    'evse.ac.total_active_power': HaPresentation('W', 'power', 'measurement'),
     'evse.ac.frequency': HaPresentation('Hz', 'frequency', 'measurement'),
     'evse.energy.session': HaPresentation('kWh', 'energy', 'total'),
     'evse.energy.lifetime': HaPresentation('kWh', 'energy', 'total'),

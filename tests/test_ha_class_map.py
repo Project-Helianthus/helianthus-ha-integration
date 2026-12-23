@@ -221,6 +221,14 @@ def test_every_recorded_element_of_a_converted_kind_has_its_display_unit():
         "thermal.room.setpoint_heating_step", "thermal.setpoint.change_amount"}
 
 
+def test_the_total_charging_power_is_a_measured_power_in_watts():
+    from custom_components.helianthus.ha_class_map import HaPresentation, sensor_presentation, visible_by_default
+
+    element = "evse.ac.total_active_power"
+    assert sensor_presentation(element, "unit.watt") == (HaPresentation("W", "power", "measurement"), None)
+    assert visible_by_default(element, ("energy",))
+
+
 @pytest.mark.parametrize("element, dimension, unit, planes, stale, visible", [
     ("pv.ac.power_factor", "pv.dimension.inverter", "unit.ratio", ["energy"], False, True),
     ("pv.limit.active_power", "pv.dimension.inverter", "unit.watt", ["energy", "control"], False, True),
