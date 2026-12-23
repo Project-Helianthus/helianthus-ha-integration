@@ -77,6 +77,12 @@ MAINTENANCE = "thermal.status.maintenance"
 DHW_OVERRUN = "thermal.overrun.one_time_dhw"
 HEATING_FLOW_MAXIMUM = "thermal.limit.heat_generator_heating_flow_temperature_maximum"
 DHW_FLOW_MAXIMUM = "thermal.limit.heat_generator_dhw_charging_flow_temperature_maximum"
+PROGRAM_DAYS = "thermal.program.entry_days"
+PROGRAM_START = "thermal.program.entry_start"
+PROGRAM_END = "thermal.program.entry_end"
+PROGRAM_HEATING_SETPOINT = "thermal.program.entry_heating_setpoint"
+# The facts of a period of a weekly program. The calendar of its resource shows them.
+PROGRAM_ENTRY_ELEMENTS = (PROGRAM_DAYS, PROGRAM_START, PROGRAM_END, PROGRAM_HEATING_SETPOINT)
 
 # Element -> its subject dimension, for the facts that an existing entity reads.
 _DIMENSIONS = {
@@ -158,11 +164,14 @@ def _records(rows: object) -> list[dict[str, Any]]:
 def shown_by_existing_entity(
     data: HelianthusRuntime, read: SemanticRead, subject: ResourceEntry, element_id: str,
 ) -> bool:
-    """Return whether an existing heating entity already shows this quantity.
+    """Return whether an existing heating entity or a calendar already shows this quantity.
 
     This holds for every resource of an asset that a native record names. While
     the names are not known, such a fact is not shown by a second entity either.
+    The periods of a weekly program are shown by the calendar of their resource.
     """
+    if element_id in PROGRAM_ENTRY_ELEMENTS:
+        return data.coordinators.schedule_coordinator is not None and has_weekly_program(read, subject.resource_id)
     root = _SHOWN.get(element_id)
     if root is None or not _has_entity(data, root):
         return False
@@ -171,6 +180,18 @@ def shown_by_existing_entity(
     joined = set(read.native.values())
     return any(entry.asset_id == subject.asset_id and entry.resource_id in joined
                for entry in read.listing.resources)
+
+
+def program_key(element_id: str, resource_id: str) -> str:
+    """Return the element key of a program fact of a resource, without further qualifiers."""
+    return element_key(element_id, ({"id": "thermal.dimension.function",
+                                     "value": {"kind": "text", "text": resource_id}},))
+
+
+def has_weekly_program(read: SemanticRead, resource_id: str) -> bool:
+    """Return whether the resource states the weekdays of a program period."""
+    prefix = program_key(PROGRAM_DAYS, resource_id) + "|"
+    return any(element.startswith(prefix) for _, element in read.expected)
 
 
 def _has_entity(data: HelianthusRuntime, root: str) -> bool:

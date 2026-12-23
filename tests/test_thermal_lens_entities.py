@@ -269,14 +269,16 @@ def heating_record(plan: dict) -> dict:
         row["asset_id"] = asset_id
     snapshot["facts"], record["evaluation"]["facts"] = [], []
     for number, row in enumerate(plan["facts"]):
+        dimensions = row.get("dimensions") or [{"id": row["dimension"], "value": value("text", row["resource"])}]
         key = {"pack_id": THERMAL_PACK["id"], "pack_version": "1.0.0", "fact_id": row["element"],
-               "dimensions": [{"id": row["dimension"], "value": value("text", row["resource"])}]}
+               "dimensions": deepcopy(dimensions)}
         fact = deepcopy(template)
         fact.update(asset_id=asset_id, key=deepcopy(key), conflicts=[])
         candidate = fact["candidates"][0]
         candidate.update(candidate_id=f"candidate:{number}", key=deepcopy(key), origin=_origin())
-        candidate["value"] = (value(payload=row["quantity"]) if "quantity" in row else value(
-            "symbol", {"namespace": row["element"], "token": row["symbol"], "known": True}))
+        candidate["value"] = deepcopy(row["value"]) if "value" in row else (
+            value(payload=row["quantity"]) if "quantity" in row else value(
+                "symbol", {"namespace": row["element"], "token": row["symbol"], "known": True}))
         candidate["quality"].update(qualification=row.get("qualification", "candidate"), promotion="promoted")
         snapshot["facts"].append(fact)
         record["evaluation"]["facts"].append({**evaluated, "candidate_id": f"candidate:{number}"})
