@@ -147,6 +147,9 @@ class _Registry:
     def async_get(self, device_id: str) -> SimpleNamespace | None:
         return self.devices.get(device_id)
 
+    def async_get_device(self, *, identifiers: set[tuple[str, str]]) -> SimpleNamespace | None:
+        return next((device for device in self.devices.values() if device.identifiers & identifiers), None)
+
 
 def _install_home_assistant(registry: _Registry) -> None:
     modules = {

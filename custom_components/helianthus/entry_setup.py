@@ -66,7 +66,7 @@ from .entry_services import (
 from .gateway_capabilities import async_discover_gateway_capabilities
 from .graphql import GraphQLRequestError, GraphQLTimeoutError
 from .semantic_snapshot_coordinator import async_setup_semantic_snapshot
-from .zone_parent import ZoneParentBindings, normalize_zone_id
+from .zone_parent import ZoneParentBindings, normalize_zone_id, registered_graph_zone_devices
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -385,6 +385,8 @@ async def async_start_listeners(
         zone_parent_device_ids=zone_parent_device_ids,
         unresolved_zone_ids=unresolved_zone_ids,
         radio_device_zone_names=zone_names,
+        graph_zone_devices=registered_graph_zone_devices(
+            coordinators.semantic_coordinator, entry.entry_id, prepared.device_registry),
     )
 
 

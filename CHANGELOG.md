@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A grouped zone uses the thermal system in the installation hierarchy as its
+  parent, including when its entities previously shared the system device.
+  Existing entity IDs, units and history are preserved. Heating values whose
+  graph source is omitted from a partial cut retain their source association.
+  The boiler's native error code and service details share its device with a
+  graph fault state when the graph publishes that state for the joined generator.
+
 - The calendars of zones and hot water show the weekly programs of the semantic
   graph when it has them, and the native schedule reply otherwise. Any other
   resource with a weekly program gets a calendar on its device. A hot-water

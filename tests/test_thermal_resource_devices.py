@@ -36,7 +36,7 @@ def table(installed: Installation) -> dict[frozenset, frozenset | None]:
 
 
 JOINED = {
-    "system": REGULATOR, "controller": REGULATOR, "zone-b": REGULATOR, "generator": BOILER,
+    "system": REGULATOR, "controller": REGULATOR, "generator": BOILER,
     "zone-a": THERMOSTAT, "circuit-a": native("circuit-0"), "circuit-b": native("circuit-1"),
     "cylinder-a": native("cylinder-0"), "hot-water": native("dhw"),
 }
@@ -57,7 +57,7 @@ def test_parents_follow_the_relations_of_the_hierarchy():
     installed = Installation(installation()).set_up()
     regulator = device(installed, REGULATOR)
     assert regulator.via_device_id == device(installed, ADAPTER).id
-    for name in ("generator", "zone-a", "circuit-a", "circuit-b", "cylinder-a", "hot-water", "valve-a"):
+    for name in ("generator", "zone-a", "zone-b", "circuit-a", "circuit-b", "cylinder-a", "hot-water", "valve-a"):
         assert device(installed, resource(name)).via_device_id == regulator.id, name
     # The terminal unit has no native record, so it has a device of its own.
     assert device(installed, resource("valve-a")).identifiers == {resource("valve-a")}
@@ -181,3 +181,67 @@ def test_calendars_belong_to_the_joined_zone_and_hot_water_devices():
     owners = {key: installed.device_of(key) for key in installed.entities if key.startswith("calendar.")}
     assert {frozenset(row.identifiers) for row in owners.values()} == {
         frozenset(device(installed, resource("zone-a")).identifiers), frozenset({native("dhw"), resource("hot-water")})}
+
+
+def test_a_zone_sharing_the_system_device_moves_only_when_grouped():
+    plan = installation()
+    element = "thermal.status.occupancy"
+    plan["facts"].append({"element": element, "dimension": "thermal.dimension.zone",
+                          "resource": HEATING + "zone-b", "symbol": "occupied"})
+    operation = "thermal.operation.set_occupied_heating"
+    plan["settings"].append({"resource": HEATING + "zone-b", "service": "thermal.service.zone",
+                             "capability": "thermal.capability.set_occupied_heating"})
+    group = next(row for row in plan["relations"] if row["to"] == HEATING + "zone-b")
+    plan["relations"].remove(group)
+    installed = Installation(plan).set_up()
+    climate = f"climate.{ENTRY}-zone-zone-2"
+    [occupancy] = [key for key, entity in installed.entities.items()
+                   if getattr(getattr(entity, "descriptor", None), "fact_id", None) == element]
+    setting = "number." + component("resource_identity").resource_entity_unique_id(ENTRY, HEATING + "zone-b", operation)
+    assert installed.device_of(climate) is device(installed, REGULATOR)
+    assert installed.device_of(occupancy) is device(installed, REGULATOR)
+    assert installed.device_of(setting) is device(installed, REGULATOR)
+    assert device(installed, resource("zone-b")) is device(installed, REGULATOR)
+    name = installed.entity(climate).name
+    entry = installed.registry.rows[climate]
+    entry.disabled_by = "user"
+    second = {**plan["resources"][1], "id": HEATING + "system-2", "slot": "system 2"}
+    plan["resources"].append(second)
+    plan["relations"].append({**group, "from": second["id"]})
+    installed.refresh()
+
+    zone = device(installed, resource("zone-b"))
+    parent = device(installed, resource("system-2"))
+    assert zone is installed.device_of(climate)
+    assert zone is installed.device_of(occupancy)
+    assert zone is installed.device_of(setting)
+    assert zone.via_device_id == parent.id
+    assert zone.id != parent.id
+    assert entry.disabled_by == "user"
+
+    plan["relations"][-1] = group
+    installed.refresh()
+    assert zone.via_device_id == device(installed, REGULATOR).id
+    plan["relations"].remove(group)
+    installed.refresh()
+    assert zone.via_device_id == device(installed, REGULATOR).id
+    restarted = Installation(plan, installed.devices).set_up()
+    assert restarted.device_of(climate) is zone
+    assert zone.via_device_id == device(restarted, REGULATOR).id
+    assert restarted.entity(climate).name == name
+    assert restarted.registry.rows[climate] is entry
+    assert entry.disabled_by == "user"
+
+
+def test_a_persisted_graph_zone_survives_an_unresolved_radio_mapping():
+    plan = installation()
+    installed = Installation(plan).set_up()
+    climate = f"climate.{ENTRY}-zone-zone-2"
+    own = installed.device_of(climate)
+
+    plan["native"]["zones"][1]["config"]["room_temperature_zone_mapping"] = 2
+    restarted = Installation(plan, installed.devices)
+    del restarted.runtime.listeners.zone_parent_device_ids["zone-2"]
+    restarted.set_up(attach=False)
+    assert restarted.device_of(climate) is own
+    assert own.via_device_id == device(restarted, REGULATOR).id

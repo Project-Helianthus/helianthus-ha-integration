@@ -3,10 +3,41 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .const import DOMAIN
 from .device_ids import build_radio_bus_key, radio_device_identifier, zone_identifier
+from .resource_identity import is_resource_device_of
+
+if TYPE_CHECKING:
+    from .entry_runtime import HelianthusRuntime
+
+
+def track_zone_entities(runtime: HelianthusRuntime, zone_id: str, domain: str, *entities: Any) -> None:
+    """Track the native entities that follow a zone's device in the installation hierarchy."""
+    runtime.listeners.zone_entities.setdefault(zone_id, []).extend((domain, entity) for entity in entities)
+    identifier = runtime.listeners.graph_zone_devices.get(zone_id)
+    if identifier is not None:
+        for entity in entities:
+            entity._target_device_id = identifier
+
+
+def registered_graph_zone_devices(
+    semantic_coordinator: Any, entry_id: str, registry: Any,
+) -> dict[str, tuple[str, str]]:
+    """Recover the existing graph devices before the native platforms set up."""
+    devices = {}
+    for zone in _payload_zones(semantic_coordinator):
+        zone_id = normalize_zone_id(zone.get("id"))
+        if zone_id is None:
+            continue
+        identifier = zone_identifier(entry_id, zone_id)
+        device = registry.async_get_device(identifiers={identifier})
+        if device is not None and any(
+                domain == DOMAIN and is_resource_device_of(token, entry_id) for domain, token in device.identifiers):
+            devices[zone_id] = identifier
+    return devices
+
 
 ZONE_PARENT_BINDINGS_KEY = "zone_parent_bindings_v1"
 

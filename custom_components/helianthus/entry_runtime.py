@@ -14,7 +14,7 @@ docs/entry-runtime-lifecycle.md for failure and unload behavior.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 if TYPE_CHECKING:
@@ -48,6 +48,8 @@ class StartedListeners:
     zone_parent_device_ids: dict[str, DeviceIdentifier]
     unresolved_zone_ids: tuple[str, ...]
     radio_device_zone_names: dict[DeviceIdentifier, str]
+    zone_entities: dict[str, list[tuple[str, Any]]] = field(default_factory=dict)
+    graph_zone_devices: dict[str, DeviceIdentifier] = field(default_factory=dict)
 
 
 @dataclass(slots=True, frozen=True)

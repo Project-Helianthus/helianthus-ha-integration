@@ -61,10 +61,10 @@ class DeviceRegistry:
         return device
 
     def async_get_or_create(self, *, config_entry_id, identifiers, **attrs):
-        for device in self.devices.values():
-            if device.identifiers & set(identifiers):
-                device.config_entries.add(config_entry_id)
-                return device
+        device = self.async_get_device(identifiers=set(identifiers))
+        if device is not None:
+            device.config_entries.add(config_entry_id)
+            return device
         attrs.pop("via_device", None)
         return self.add(config_entry_id, *identifiers, **{
             k: v for k, v in attrs.items() if k not in {"manufacturer", "model", "serial_number"}})
@@ -76,6 +76,9 @@ class DeviceRegistry:
 
     def async_get(self, device_id):
         return self.devices.get(device_id)
+
+    def async_get_device(self, *, identifiers):
+        return next((device for device in self.devices.values() if device.identifiers & identifiers), None)
 
     def async_remove_device(self, device_id):
         del self.devices[device_id]

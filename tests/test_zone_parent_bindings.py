@@ -14,14 +14,18 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from custom_components.helianthus.device_ids import (
     build_radio_bus_key,
     radio_device_identifier,
     zone_identifier,
 )
+from custom_components.helianthus.resource_identity import resource_device_identifier
 from custom_components.helianthus.zone_parent import (
     ZONE_PARENT_BINDINGS_KEY,
     ZoneParentBindings,
+    registered_graph_zone_devices,
     registry_zone_parent_device_ids,
 )
 
@@ -72,6 +76,25 @@ def test_registry_parents_come_from_radio_identifiers_of_climate_devices() -> No
         ENTRY, [_zone("zone-1", 1)], bench.entities, bench.registry) == {"zone-1": RADIO_A}
     assert registry_zone_parent_device_ids(
         ENTRY, [_zone("zone-2", 1)], bench.entities, bench.registry) == {}
+
+
+@pytest.mark.parametrize(
+    ("zone", "resource", "expected"),
+    [
+        ("zone-1", resource_device_identifier(ENTRY, "resource:zone-a"), {"zone-1": zone_identifier(ENTRY, "zone-1")}),
+        ("zone-2", resource_device_identifier(ENTRY, "resource:zone-a"), {}),
+        ("zone-1", resource_device_identifier("other-entry", "resource:zone-a"), {}),
+        ("zone-1", ("another-domain", resource_device_identifier(ENTRY, "resource:zone-a")[1]), {}),
+        ("zone-1", RADIO_A, {}),
+    ],
+)
+def test_graph_zone_placement_is_restored_for_this_entry_and_zone(zone, resource, expected) -> None:
+    identifier = zone_identifier(ENTRY, "zone-1")
+    device = SimpleNamespace(identifiers={identifier, resource})
+    registry = SimpleNamespace(async_get_device=lambda *, identifiers: device if identifiers == {identifier} else None)
+    semantic = SimpleNamespace(data={"zones": [_zone(zone, 1)]})
+
+    assert registered_graph_zone_devices(semantic, ENTRY, registry) == expected
 
 
 def test_stored_binding_is_retained_only_for_same_zone_identifier_and_mapping() -> None:

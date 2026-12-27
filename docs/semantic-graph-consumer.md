@@ -247,7 +247,9 @@ or a join from a zone number, a slot, a group or a list position.
 - The parent of a heating device is the thermal system that groups its resource
   in `lens.installation_hierarchy`. A resource that no system or more than one
   system groups gets no parent from the graph, and its device keeps the parent
-  it has.
+  it has. A grouped zone that shares a device with its system or another zone
+  gets its own device. The existing zone entities move to it with their registry
+  identities and history.
 - A heating resource without a native record has a device of its own.
 
 ### Values
@@ -365,17 +367,91 @@ operation was sent.
   then the end of a quick veto. The driver writes come first. The end of the
   quick veto is sent only after the zone mode succeeded.
 
-### Quantities that stay native
+### Heating read inventory
 
-- The cooling, circulation and silent programs, and the temperature of a
-  hot-water period; see [Weekly programs](#weekly-programs).
-- Error and service history (B503).
-- The zone setpoint. The graph has the manual zone setpoint, not the effective
-  one that the thermostat shows.
-- The holiday, the manual zone mode and the end time of a quick veto.
-- The zone valve position. Its fact belongs to a terminal unit, and no published
-  relation or `resource_id` joins that resource to the zone record.
-- Every quantity without a semantic fact.
+Paths in the tables are relative to the native heating view. Native record
+keys and resource IDs identify records. They do not carry a heating value.
+
+#### Graph-only quantities
+
+The native heating view has no field for these quantities. The graph provides
+the status, while the driver still provides the current error code and service
+details.
+
+| Graph element | Native field name excluded | Distinction |
+| --- | --- | --- |
+| `thermal.status.fault` | `fault` | Thermal system aggregate; it belongs to the system device. |
+| `thermal.status.heat_generator_fault` | `heat_generator_fault` | The generator's own `present` or `clear` state. The fact's `thermal.dimension.heat_generator` subject must name the same heat generator as `boiler_status.resource_id` to share the native boiler device. A controller fault only contributes to the system aggregate. |
+| `thermal.overrun.party` | `party` | A system or zone overrun described by the graph. |
+
+#### Resource-bound conditional quantities
+
+The listed native fields remain selected for installations without a matching
+fact. Once a fact is present, admission decides the presented value. A stale
+or refused fact is unavailable. A partial cut keeps the last known join for
+an omitted resource so its native value does not replace a known graph fact.
+
+The hot-water setpoint mapping is Proven for its declared controller families
+and bound hot-water resources. The room temperature, humidity, hot-water
+temperature and circuit flow temperature mappings are Hypothesis in the
+declared families. These grades describe the mapping. The integration uses
+the qualification and freshness of the served fact to decide availability.
+
+| Native selection | Graph element | Missing coverage |
+| --- | --- | --- |
+| `zones.state.zone_room_temperature` | `thermal.measurement.air_temperature` | Qualified room readings on every controller family and on controllerless paths. |
+| `zones.state.zone_room_humidity` | `thermal.measurement.humidity` | Qualified humidity on every family serving native zone humidity. |
+| `zones.config.operating_mode` | `thermal.mode.zone` | Manual mode has no graph symbol. |
+| `zones.config.quick_veto` | `thermal.hold.state` | A hold fact on every zone that reports quick veto. |
+| `zones.config.zone_room_temperature_setpoint_at_quick_veto` | `thermal.hold.setpoint` | A hold setpoint on every native quick-veto zone. |
+| `zones.config.zone_quick_veto_time` | `thermal.hold.duration` | A hold duration on every native quick-veto zone. |
+| `dhw.config.dhw_temperature_setpoint` | `thermal.setpoint.dhw_temperature_setpoint` | The known family mappings require a bound hot-water resource. |
+| `dhw.state.dhw_temperature` | `thermal.measurement.dhw_temperature` | Equivalent qualified temperature on every bound and unbound hot-water function. |
+| `dhw.config.dhw_operating_mode` | `thermal.mode.dhw` | Equivalent qualified mode on every bound and unbound hot-water function. |
+| `dhw.state.overrun_active` | `thermal.overrun.one_time_dhw` | A joined system-level overrun fact on every path that serves the native hot-water state. |
+| `circuits.state.circuit_flow_temperature` | `thermal.measurement.circuit_flow_temperature` | Qualified circuit temperature for every managing-device path. |
+| `system.state.outdoor_temperature` | `thermal.measurement.outdoor_air_temperature` | A bound system fact for every outdoor sensor source. |
+| `system.state.flow_temperature` | `thermal.measurement.system_flow_temperature` | A bound system fact for every system flow source. |
+| `system.state.maintenance_active` | `thermal.status.maintenance` | A maintenance fact on every system serving the native flag. |
+| `boiler_status.config.maximum_heating_flow_temperature_setpoint` | `thermal.limit.heat_generator_heating_flow_temperature_maximum` | A bound generator heating limit on every boiler that serves it. |
+| `boiler_status.config.maximum_dhw_flow_temperature_setpoint` | `thermal.limit.heat_generator_dhw_charging_flow_temperature_maximum` | A bound generator hot-water limit on every boiler that serves it. |
+| `schedules.programs.days.slots.end_hour`, `schedules.programs.days.slots.end_minute`, `schedules.programs.days.slots.start_hour`, `schedules.programs.days.slots.start_minute`, `schedules.programs.days.slots.temperature_c`, `schedules.programs.days.weekday` | `thermal.program.entry_days` / `thermal.program.entry_start` / `thermal.program.entry_end` / `thermal.program.entry_heating_setpoint` | Cooling, circulation and silent programs, hot-water period temperature, and weekly programs without graph period facts. |
+
+#### Quantities and metadata served by the native view
+
+| Native selection | Missing graph element or coverage |
+| --- | --- |
+| `boiler_status.config.central_heating_pump_mode`, `boiler_status.config.dhw_partial_load_power`, `boiler_status.config.heating_partial_load_power`, `boiler_status.config.installer_phone_number`, `boiler_status.config.service_time_remaining` | The graph has no equivalent native boiler partial-load, pump mode or installer and service details. |
+| `boiler_status.diagnostics.central_heating_operating_time`, `boiler_status.diagnostics.central_heating_start_count`, `boiler_status.diagnostics.dhw_operating_time`, `boiler_status.diagnostics.dhw_start_count`, `boiler_status.diagnostics.fan_operating_time`, `boiler_status.diagnostics.fire_control_deactivation_count`, `boiler_status.diagnostics.heating_status_raw`, `boiler_status.diagnostics.pump_operating_time`, `boiler_status.diagnostics.temperature_limiter_deactivation_count` | The graph has no equivalent native boiler status or lifetime counters. |
+| `boiler_status.resource_id`, `circuits.index`, `circuits.resource_id`, `cylinders.index`, `cylinders.resource_id`, `dhw.resource_id`, `schedules.programs.hc`, `schedules.programs.zone`, `system.resource_id`, `zones.id`, `zones.name`, `zones.resource_id` | The native key, label or explicit resource join is required. |
+| `boiler_status.state.central_heating_pump_active`, `boiler_status.state.circulation_pump_active`, `boiler_status.state.diverter_valve_position`, `boiler_status.state.external_pump_active`, `boiler_status.state.fan_speed`, `boiler_status.state.flame_active`, `boiler_status.state.flame_ionization_current`, `boiler_status.state.gas_valve_active`, `boiler_status.state.modulation_setpoint`, `boiler_status.state.storage_loading_pump_level` | Same-installation coverage of native burner, fan, pump or valve state is unproven. |
+| `boiler_status.state.flow_temperature` | The graph requires a generator binding. The native boiler can report flow without one. |
+| `boiler_status.state.return_temperature_c` | Bound return-temperature coverage across native boilers is unproven. |
+| `circuits.circuit_type`, `circuits.config.circuit_cooling_enabled`, `circuits.config.circuit_flow_temperature_setpoint_minimum`, `circuits.config.circuit_heating_curve_factor`, `circuits.config.circuit_room_temperature_influence_mode`, `circuits.config.heating_circuit_flow_temperature_setpoint_maximum`, `circuits.config.heating_circuit_outdoor_temperature_limit_maximum`, `circuits.has_mixer` | Equivalent native circuit type, limits and settings across the managing-device paths are unproven. |
+| `circuits.managing_device.address`, `circuits.managing_device.device_id`, `circuits.managing_device.role` | The graph does not supply the native managing-device identity for this record. |
+| `circuits.state.calc_flow_temp_c`, `circuits.state.circuit_dew_point_temperature`, `circuits.state.circuit_flow_temperature_setpoint`, `circuits.state.circuit_mixer_position`, `circuits.state.circuit_pump_operating_time_total`, `circuits.state.circuit_pump_start_count_total`, `circuits.state.circuit_pump_unknown_8`, `circuits.state.circuit_room_humidity`, `circuits.state.circuit_state` | Equivalent qualified state, mixer, flow target, humidity, dew point or pump counters across native circuit paths are unproven. |
+| `cylinders.charge_hysteresis_c`, `cylinders.charge_offset_c`, `cylinders.max_setpoint_c`, `cylinders.temperature_c` | A store fact does not establish coverage of this cylinder record or its charging settings. |
+| `dhw.config.dhw_holiday_end_date`, `dhw.config.dhw_holiday_start_date`, `zones.config.zone_holiday_end_clock_time`, `zones.config.zone_holiday_end_date`, `zones.config.zone_holiday_start_clock_time`, `zones.config.zone_holiday_start_date`, `zones.config.zone_room_temperature_setpoint_at_holiday` | The graph has no equivalent holiday date, time or target. |
+| `dhw.config.operation_mode_changeable`, `dhw.config.preset`, `dhw.state.dhw_special_function_mode` | The graph has no equivalent hot-water changeability, preset or special-function metadata. |
+| `dhw.state.heating_demand_pct` | Equivalent demand for the joined hot-water function is unproven. |
+| `fm5_semantic_mode` | The graph has no FM5 interpretation state. |
+| `radio_devices.device_class_address`, `radio_devices.device_connected`, `radio_devices.device_model`, `radio_devices.device_paired`, `radio_devices.firmware_version`, `radio_devices.group`, `radio_devices.hardware_identifier`, `radio_devices.instance`, `radio_devices.reception_strength`, `radio_devices.remote_control_address`, `radio_devices.room_humidity_pct`, `radio_devices.room_temperature_c`, `radio_devices.slot_mode`, `radio_devices.zone_assignment` | A graph sensor or zone has no join to this radio slot or its assignment and reception metadata. |
+| `schedules.programs.config.has_temperature`, `schedules.programs.config.max_slots`, `schedules.programs.config.max_temp_c`, `schedules.programs.config.min_duration`, `schedules.programs.config.min_temp_c`, `schedules.programs.config.temp_slots`, `schedules.programs.config.time_resolution`, `schedules.programs.slots_used` | The graph does not describe the native slot count, limits and schedule capabilities for every program. |
+| `solar.collector_temperature_c`, `solar.current_yield`, `solar.function_mode`, `solar.pump_active`, `solar.pump_hours`, `solar.return_temperature_c`, `solar.solar_enabled` | Solar facts do not establish qualified coverage of this native solar record. |
+| `system.config.adaptive_heating_curve_enabled`, `system.config.dhw_flow_temperature_setpoint_maximum`, `system.config.dhw_outdoor_bivalence_temperature_limit`, `system.config.dhw_outdoor_bivalence_temperature_limit_bound.max_c`, `system.config.dhw_outdoor_bivalence_temperature_limit_bound.min_c`, `system.config.dhw_outdoor_bivalence_temperature_limit_bound.source`, `system.config.heating_flow_temperature_setpoint_maximum_at_heat_pump_fault`, `system.config.heating_outdoor_bivalence_temperature_limit`, `system.config.installer_access_code`, `system.config.installer_name`, `system.config.installer_phone_number`, `system.config.maintenance_date`, `system.config.room_humidity_limit_maximum`, `system.gateway_brand`, `system.gateway_vendor`, `system.properties.functional_module_configuration_code`, `system.properties.hydraulic_scheme_code` | The graph has no equivalent native system configuration, installer properties or gateway labels. |
+| `system.state.dhw_cylinder_bottom_temperature`, `system.state.dhw_cylinder_top_temperature` | A graph store sensor does not identify this system record's cylinder sensor. |
+| `system.state.outdoor_temperature_daily_average` | Qualified average outdoor temperature across native families is unproven. |
+| `system.state.water_pressure` | System pressure requires a bound system; equivalent coverage of native replies is unproven. |
+| `zones.config.allowed_modes`, `zones.config.associated_circuit`, `zones.config.circuit_type`, `zones.config.operation_mode_changeable`, `zones.config.room_temperature_zone_mapping`, `zones.config.source_label`, `zones.state.zone_special_function_mode` | The graph has no equivalent native zone setting, wiring or special-function metadata. |
+| `zones.config.preset` | Graph zone mode and hold state do not encode all native presets. |
+| `zones.config.quick_veto_expiry` | The graph gives the hold duration without the expiry. |
+| `zones.config.target_temp_c` | The graph declares the manual setting. The thermostat needs the effective setting. |
+| `zones.state.heating_demand_pct` | Equivalent demand and scaling for the joined zone are unproven. |
+| `zones.state.hvac_action` | Equivalent qualified action for every native zone mode is unproven. |
+| `zones.state.zone_valve_position` | No relation joins the valve's terminal unit to this zone. |
+
+The boiler's current error code, fault history and service history (B503) stay
+in the driver. The graph has no equivalent code or shared history reads.
 
 ### Gateway and adapter values
 

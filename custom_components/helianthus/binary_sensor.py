@@ -19,6 +19,7 @@ from .device_ids import (
     should_export_radio_device,
     solar_identifier,
 )
+from .zone_parent import track_zone_entities
 from .thermal_lens_entities import DHW_OVERRUN, MAINTENANCE, SYSTEM_RECORD, LensJoinedEntity, ResourceLens
 from .semantic_freshness import (
     semantic_freshness_attributes,
@@ -174,7 +175,7 @@ def _zone_parent_device_id(
 def _zone_entities(data: HelianthusRuntime, entry_id: str, manufacturer: str) -> list[BinarySensorEntity]:
     """Build the schedule mirrors and the valve sensor of every parented zone."""
     coordinator = data.coordinators.semantic_coordinator
-    zone_parent_device_ids = data.listeners.zone_parent_device_ids or {}
+    zone_parent_device_ids = {**(data.listeners.zone_parent_device_ids or {}), **data.listeners.graph_zone_devices}
     regulator_device_id = data.identities.regulator_device_id
     zones = coordinator.data.get("zones", []) if coordinator.data else []
     entities: list[BinarySensorEntity] = []
@@ -189,7 +190,7 @@ def _zone_entities(data: HelianthusRuntime, entry_id: str, manufacturer: str) ->
         if parent_device_id is None:
             continue
         zone_name = str(zone.get("name") or f"Zone {zone_id}")
-        entities.extend(
+        zone_entities = [
             HelianthusScheduleBinarySensor(
                 coordinator=coordinator,
                 entry_id=entry_id,
@@ -202,8 +203,8 @@ def _zone_entities(data: HelianthusRuntime, entry_id: str, manufacturer: str) ->
                 schedule_label=schedule_label,
             )
             for schedule_key, schedule_label in _SCHEDULE_ROWS
-        )
-        entities.append(
+        ]
+        zone_entities.append(
             HelianthusZoneValveBinarySensor(
                 coordinator=coordinator,
                 entry_id=entry_id,
@@ -213,6 +214,8 @@ def _zone_entities(data: HelianthusRuntime, entry_id: str, manufacturer: str) ->
                 target_device_id=parent_device_id,
             )
         )
+        track_zone_entities(data, normalized_zone_id, "binary_sensor", *zone_entities)
+        entities.extend(zone_entities)
     return entities
 
 
