@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import json
 import logging
 from pathlib import Path
@@ -150,9 +151,6 @@ READS = {
 def _expected_data(name: str, reply: dict[str, Any]) -> dict[str, Any]:
     """The recorded data as the contract publishes it."""
     data = json.loads(json.dumps(reply["data"]))
-    if name == "status":
-        assert data["active_action"]["outcome"] == "connected"  # outside the closed set
-        data["active_action"]["outcome"] = "unknown_state"
     if name.startswith("partners ") and name != "partners candidate":
         for row in data["partners"]:
             assert row.pop("candidate_expires_at") == "0001-01-01T00:00:00Z"
@@ -168,6 +166,20 @@ def test_read_sends_the_recorded_key_and_input_and_accepts_the_reply(name: str) 
     assert envelope.state_revision == row["reply"]["state_revision"]
     assert envelope.request_id == row["reply"]["request_id"]
     assert envelope.data == _expected_data(name, row["reply"])
+
+
+def test_recorded_connection_completed_is_an_accepted_outcome() -> None:
+    row = recorded("status")
+    assert row["reply"]["data"]["active_action"]["outcome"] == "connection_completed"
+    envelope = asyncio.run(client_for(Gateway(answer_with(row))).fetch_status())
+    assert envelope.data["active_action"]["outcome"] == "connection_completed"
+
+
+def test_outcome_outside_the_closed_set_is_published_as_unknown_state() -> None:
+    row = copy.deepcopy(recorded("status"))
+    row["reply"]["data"]["active_action"]["outcome"] = "connected"
+    envelope = asyncio.run(client_for(Gateway(answer_with(row))).fetch_status())
+    assert envelope.data["active_action"]["outcome"] == "unknown_state"
 
 
 MUTATIONS: dict[str, tuple[str, Callable[[dict[str, Any]], dict[str, Any]]]] = {
