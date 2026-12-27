@@ -421,7 +421,8 @@ class SemanticSnapshotSensor(CoordinatorEntity, SensorEntity):
         """Report the current device, and move an added entity whose owner changed."""
         moved = device.identifier != self._device.identifier
         self._device = device
-        if moved and self._added:
+        # A heating join can move the same resource identifier to another registry device.
+        if self._added and (moved or isinstance(device, JoinedDevice)):
             join_device(self, entry_id)
 
     def follow(self, consumer):
@@ -564,6 +565,7 @@ class _Discovery:
             placed = self._heating.placed(devices.get(device.identifier, device))
             self._register(placed, composition)
             devices[device.identifier] = placed
+        self._heating.link_devices()
         return devices
 
     def _register(self, device: AssetDevice, composition: LensResult) -> None:

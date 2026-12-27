@@ -31,6 +31,7 @@ from .zone_parent import (
     normalize_radio_slot_candidate as _normalize_radio_slot_candidate,
     parse_optional_int as _parse_optional_int,
     select_zone_radio_candidate as _select_zone_radio_candidate,
+    track_zone_entities,
     zone_via_device,
 )
 
@@ -158,14 +159,15 @@ async def async_setup_entry(
             continue
         config = zone.get("config")
         mapping = _parse_optional_int(config.get("room_temperature_zone_mapping")) if isinstance(config, dict) else None
-        target_device_id = zone_parent_device_ids.get(zone_id)
+        native_device_id = zone_parent_device_ids.get(zone_id)
+        target_device_id = data.listeners.graph_zone_devices.get(zone_id, native_device_id)
         if target_device_id is None:
             if mapping in (1, 2, 3, 4):
                 continue
             target_device_id = regulator_device_id
         if target_device_id is None:
             continue
-        is_dedicated_device = target_device_id != regulator_device_id
+        is_dedicated_device = native_device_id not in (None, regulator_device_id)
         entities.append(
             HelianthusZoneClimate(
                 entry.entry_id,
@@ -182,6 +184,7 @@ async def async_setup_entry(
                 runtime=data,
             )
         )
+        track_zone_entities(data, zone_id, "climate", entities[-1])
     entities = [entity for entity in entities if entity.zone_id]
     async_add_entities(entities)
     if entities and hasattr(status_coordinator, "async_add_listener"):

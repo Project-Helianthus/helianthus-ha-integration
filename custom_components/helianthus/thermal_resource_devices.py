@@ -9,7 +9,7 @@ heating device is the thermal system that groups its resource.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -17,9 +17,10 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.helpers import device_registry as dr
 
 from .asset_device import AssetDevice, equipment_device
-from .device_ids import circuit_identifier, cylinder_identifier, dhw_identifier
+from .const import DOMAIN
+from .device_ids import circuit_identifier, cylinder_identifier, dhw_identifier, zone_identifier
 from .resource_identity import is_resource_device_of, resource_device_identifier
-from .thermal_lens_entities import HEATING_KINDS, SYSTEM_RECORD, THERMAL_SYSTEM, NativeRecord, lists_heating
+from .thermal_lens_entities import BOILER_RECORD, HEATING_KINDS, SYSTEM_RECORD, THERMAL_SYSTEM, NativeRecord, lists_heating
 
 if TYPE_CHECKING:
     from homeassistant.helpers.device_registry import DeviceInfo
@@ -78,7 +79,7 @@ def _groups(hierarchy: LensResult | None, resources: Mapping[str, Resource]) -> 
             system, member = edge.to_resource, edge.from_resource
         else:
             continue
-        if system in resources and member in resources and resources[system].kind == THERMAL_SYSTEM:
+        if system != member and system in resources and member in resources and resources[system].kind == THERMAL_SYSTEM:
             systems[member].add(system)
     return {member: next(iter(found)) for member, found in systems.items() if len(found) == 1}
 
@@ -123,16 +124,26 @@ class HeatingDevices:
                 parent = parents.get(entry.resource_id)
                 self._placed[self._identifier(entry.resource_id)] = None if parent is None else self._identifier(parent)
         joined = self._native_joins(read, resources)
+        self._split_shared_zone_devices(read, joined)
         for identifier, native in joined.items():
             self._merge(identifier, native)
-        for identifier in joined:
+        self.link_devices()
+
+    def link_devices(self) -> None:
+        """Apply the hierarchy after discovering any new graph-only parents."""
+        for identifier in self._placed:
             self._link(identifier)
 
     def _native_joins(
         self, read: SemanticRead, resources: Mapping[str, Resource],
     ) -> dict[tuple[str, str], DeviceIdentifier]:
         joined = {}
+        kinds = {entry.resource_id: entry.kind for entry in read.listing.resources}
         for record, resource_id in (read.native or {}).items():
+            if record == BOILER_RECORD and kinds.get(resource_id) != "resource.heat_generator":
+                continue
+            if record[0] == "zones" and kinds.get(resource_id) != "resource.zone":
+                continue
             native = native_device(self._data, self._entry_id, record)
             if native is None:
                 continue
@@ -142,6 +153,49 @@ class HeatingDevices:
             if controller is not None:
                 joined[self._identifier(controller.resource_id)] = native
         return joined
+
+    def _split_shared_zone_devices(
+        self, read: SemanticRead, joined: dict[DeviceIdentifier, DeviceIdentifier],
+    ) -> None:
+        """Give a zone its own device when linking its native device would affect another resource."""
+        registry = dr.async_get(self._hass)
+        identities = self._data.identities
+        shared = {identities.regulator_device_id, identities.adapter_device_id, identities.boiler_device_id, None}
+        radio_hosts = Counter((self._data.listeners.zone_parent_device_ids or {}).values())
+        shared.update(host for host, count in radio_hosts.items() if count > 1)
+        for (root, key), resource_id in (read.native or {}).items():
+            if root != "zones":
+                continue
+            identifier = self._identifier(resource_id)
+            own = zone_identifier(self._entry_id, key)
+            device = registry.async_get_device(identifiers={own})
+            already_split = self._data.listeners.graph_zone_devices.get(key) == own
+            parent = self._placed.get(identifier)
+            resource = self._resources.get(resource_id)
+            if resource is None or resource.kind != "resource.zone":
+                continue
+            if not already_split and (parent is None or joined.get(identifier) not in shared):
+                continue
+            if device is None:
+                info = equipment_device(self._entry_id, resource_id, "resource.zone").device_info()
+                info["identifiers"] = {own}
+                device = registry.async_get_or_create(config_entry_id=self._entry_id, **info)
+            joined[identifier] = own
+            self._move_zone_entities(key, own, device.id)
+
+    def _move_zone_entities(self, key: str, identifier: DeviceIdentifier, device_id: str) -> None:
+        """Update the device association of a zone's existing entities without changing their identities."""
+        from homeassistant.helpers import entity_registry as er
+
+        registry = er.async_get(self._hass)
+        self._data.listeners.graph_zone_devices[key] = identifier
+        for domain, entity in self._data.listeners.zone_entities.get(key, ()):
+            entity._target_device_id = identifier
+            entity_id = registry.async_get_entity_id(domain, DOMAIN, entity.unique_id)
+            if entity_id is not None:
+                row = registry.async_get(entity_id)
+                if row is not None and row.device_id != device_id:
+                    registry.async_update_entity(entity_id, device_id=device_id)
 
     def _merge(self, identifier: tuple[str, str], native: DeviceIdentifier) -> None:
         """Move a resource identifier, with the entities of a device that has nothing else, to a native device."""

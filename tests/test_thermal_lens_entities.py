@@ -93,6 +93,10 @@ class _Entity:
         return getattr(self, "_attr_name", None)
 
     @property
+    def unique_id(self):
+        return self._attr_unique_id
+
+    @property
     def device_info(self):
         return getattr(self, "_attr_device_info", None)
 
@@ -185,6 +189,14 @@ class Entities:
         row = self.rows.setdefault(key, SimpleNamespace(entity_id=key, unique_id=entity._attr_unique_id))
         row.device_id = None if device is None else device.id
         entity.registry_entry = row
+
+    def async_get_entity_id(self, domain, platform, unique_id):
+        assert platform == "helianthus"
+        return next((key for key, row in self.rows.items()
+                     if key.startswith(domain + ".") and row.unique_id == unique_id), None)
+
+    def async_get(self, entity_id):
+        return self.rows.get(entity_id)
 
     def async_update_entity(self, entity_id, *, device_id):
         self.rows[entity_id].device_id = device_id
@@ -314,7 +326,9 @@ class HeatingGraph(Graph):
     """The graph documents of the heating asset under the recorded element catalog."""
 
     def __init__(self, plan: dict, record: dict) -> None:
-        super().__init__([record])
+        omitted = plan.get("omit_asset", False)
+        super().__init__([] if omitted else [record],
+                         not_included=((plan["asset_id"], "source_unavailable"),) if omitted else ())
         self.plan = plan
         self.asset_id = plan["asset_id"]
 
@@ -362,11 +376,17 @@ class HeatingGraph(Graph):
         elif lens == "lens.thermal":
             reply["resources"], parts["relations"] = self._rows(), self._relations(("supplies",))
             listed = {row["id"] for row in self.plan["resources"]}
-            parts["facts"] = _lens_facts(self.records[0], listed)
-            snapshot = self.records[0]["snapshot"]
+            record = self.records[0] if self.records else {}
+            parts["facts"] = [row for row in _lens_facts(record, listed)
+                              if row["definition"]["id"] not in {"thermal.status.fault", "thermal.status.heat_generator_fault"}]
+            snapshot = record.get("snapshot")
             parts["services"] = [] if snapshot is None else [
                 {**service, "resource": row["resource"]}
                 for service, row in zip(snapshot["services"], self.plan["settings"])]
+        if lens == "lens.diagnostic" and self.records:
+            reply["resources"] = self._rows()
+            parts["facts"] = [row for row in _lens_facts(self.records[0], {r["id"] for r in self.plan["resources"]})
+                              if row["definition"]["id"] in {"thermal.status.fault", "thermal.status.heat_generator_fault"}]
         if not reply["resources"]:
             reply["entry_status"] = "no_lens_root"
         return {**reply, **{name: rows for name, rows in parts.items() if rows}}
@@ -497,6 +517,8 @@ class Installation:
             await self.added.pop(0).async_added_to_hass()
 
     async def _set_up(self, attach: bool) -> None:
+        self.runtime.listeners.graph_zone_devices.update(component("zone_parent").registered_graph_zone_devices(
+            self.runtime.coordinators.semantic_coordinator, ENTRY, self.devices))
         for platform in PLATFORMS:
             await component(platform).async_setup_entry(self.hass, self.entry, self._add(platform))
         await self._deliver()
@@ -676,3 +698,73 @@ def test_every_joined_entity_writes_its_state_after_a_semantic_read():
     written = {key: len(installed.entity(key).writes) for key in keys}
     installed.refresh()
     assert {key: len(installed.entity(key).writes) - written[key] for key in keys} == dict.fromkeys(keys, 1)
+
+
+def test_a_partial_cut_without_heating_resources_keeps_the_known_source():
+    installed = Installation(installation()).set_up()
+    resources, relations = installed.plan["resources"], installed.plan["relations"]
+    installed.plan.update(omit_asset=True, resources=[], relations=[])
+    for _ in range(2):
+        installed.refresh()
+        assert installed.entity(OUTDOOR).native_value is None
+        assert not installed.entity(OUTDOOR).available
+        assert installed.entity(CIRCUIT_FLOW).native_value is None
+        assert installed.entity(f"sensor.{ENTRY}-circuit-1-sensor-circuit_flow_temperature").native_value == 28.5
+    installed.plan.update(omit_asset=False, resources=resources, relations=relations)
+    installed.refresh()
+    assert installed.entity(OUTDOOR).native_value == 5.5
+
+
+@pytest.mark.parametrize("binding", ["generator", "system", "controller", None])
+def test_a_generator_fault_shares_the_native_boiler_device_only_with_its_binding(binding):
+    plan = installation()
+    plan["facts"].extend([
+        {"element": "thermal.status.heat_generator_fault", "dimension": "thermal.dimension.heat_generator",
+         "resource": "resource:heating-generator", "symbol": "present", "qualification": "qualified"},
+        {"element": "thermal.status.fault", "dimension": "thermal.dimension.system",
+         "resource": "resource:heating-system", "symbol": "clear"},
+    ])
+    plan["native"]["boiler_status"]["resource_id"] = None if binding is None else f"resource:heating-{binding}"
+    installed = Installation(plan).set_up()
+    found = {entity.descriptor.fact_id: key for key, entity in installed.entities.items()
+             if hasattr(entity, "descriptor")}
+    fault = found["thermal.status.heat_generator_fault"]
+    system_fault = found["thermal.status.fault"]
+    active_error = f"sensor.{ENTRY}-boiler-active-error"
+    service = f"sensor.{ENTRY}-boiler-sensor-service_time_remaining"
+    assert installed.entity(fault).native_value == "present"
+    assert installed.entity(system_fault).native_value == "clear"
+    assert installed.entity(active_error).available and installed.entity(active_error).native_value is None
+    boiler = installed.device_of(active_error)
+    assert boiler is installed.device_of(service)
+    assert BOILER in boiler.identifiers
+    assert (installed.device_of(fault) is boiler) == (binding == "generator")
+    assert REGULATOR in installed.device_of(system_fault).identifiers
+    assert installed.device_of(system_fault) is not boiler
+
+
+@pytest.mark.parametrize("generator_state", [None, "clear"], ids=["controller-only", "boiler-clear"])
+def test_an_active_aggregate_fault_does_not_set_the_boiler_fault(generator_state):
+    plan = installation()
+    plan["facts"].append(
+        {"element": "thermal.status.fault", "dimension": "thermal.dimension.system",
+         "resource": "resource:heating-system", "symbol": "present", "qualification": "qualified"}
+    )
+    if generator_state is not None:
+        plan["facts"].append(
+            {"element": "thermal.status.heat_generator_fault", "dimension": "thermal.dimension.heat_generator",
+             "resource": "resource:heating-generator", "symbol": generator_state, "qualification": "qualified"}
+        )
+    installed = Installation(plan).set_up()
+    faults = {entity.descriptor.fact_id: key for key, entity in installed.entities.items()
+              if hasattr(entity, "descriptor") and entity.descriptor.fact_id.startswith("thermal.status.")}
+    aggregate = faults["thermal.status.fault"]
+    boiler = installed.device_of(f"sensor.{ENTRY}-boiler-active-error")
+    assert installed.entity(aggregate).native_value == "present"
+    assert installed.device_of(aggregate) is not boiler
+    generator = faults.get("thermal.status.heat_generator_fault")
+    if generator_state is None:
+        assert generator is None
+    else:
+        assert installed.entity(generator).native_value == generator_state
+        assert installed.device_of(generator) is boiler

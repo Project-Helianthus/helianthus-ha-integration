@@ -25,7 +25,7 @@ from .resource_identity import resource_entity_unique_id
 from .thermal_lens_entities import (
     DHW_RECORD, SYSTEM_RECORD, NativeRecord, ResourceLens, when_snapshot_attached, zone_record,
 )
-from .zone_parent import zone_instance_from_id
+from .zone_parent import track_zone_entities, zone_instance_from_id
 
 if TYPE_CHECKING:
     from .entry_runtime import HelianthusConfigEntry, HelianthusRuntime
@@ -100,7 +100,7 @@ def _record_calendar(data: HelianthusRuntime, entry_id: str, zone: int, hc: str)
         target_device_id = (data.listeners.zone_parent_device_ids or {}).get(
             zone_id, zone_identifier(entry_id, zone_id)
         )
-    return HelianthusScheduleCalendar(
+    calendar = HelianthusScheduleCalendar(
         coordinator=data.coordinators.schedule_coordinator,
         entry_id=entry_id,
         zone=zone,
@@ -109,6 +109,9 @@ def _record_calendar(data: HelianthusRuntime, entry_id: str, zone: int, hc: str)
         regulator_device_id=data.identities.regulator_device_id,
         runtime=data,
     )
+    if zone != _DHW_ZONE:
+        track_zone_entities(data, zone_id, "calendar", calendar)
+    return calendar
 
 
 def _record_zone(record: NativeRecord | None) -> int | None:

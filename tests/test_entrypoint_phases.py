@@ -604,7 +604,9 @@ def _listener_inputs(options, boiler_supported):
     return SimpleNamespace(
         hass=SimpleNamespace(data={}),
         entry=SimpleNamespace(entry_id="synthetic-entry", options=options),
-        prepared=SimpleNamespace(device_registry=object(), entity_registry=object()),
+        prepared=SimpleNamespace(
+            device_registry=SimpleNamespace(async_get_device=lambda *, identifiers: None),
+            entity_registry=object()),
         connection=_connection(), coordinators=coordinators,
         identities=SimpleNamespace(regulator_device_id=REGULATOR, regulator_bus_address=0x15),
         reconciliation=SimpleNamespace(reconciler=object(), trigger_reload_times={}),

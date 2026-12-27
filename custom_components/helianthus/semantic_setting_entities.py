@@ -321,9 +321,11 @@ class SettingControl(CoordinatorEntity):
 
     def use_device(self, device, entry_id: str) -> None:
         """Report the current device of the resource, and move an added entity to it."""
+        from .thermal_resource_devices import JoinedDevice
+
         moved = device.identifier != self._device.identifier
         self._device = device
-        if moved and self.hass is not None:
+        if self.hass is not None and (moved or isinstance(device, JoinedDevice)):
             join_device(self, entry_id)
 
     @property

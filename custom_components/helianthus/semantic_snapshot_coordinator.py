@@ -178,13 +178,19 @@ class SemanticSnapshotCoordinator:
 
     async def _read_native(self, listing: ResourcePage) -> Mapping[NativeRecord, str] | None:
         """Read which resources the native heating records name; a failed read keeps the last answer."""
-        if not lists_heating(listing) or not recorded_query_offered(self._capabilities, QUERY_NATIVE_RESOURCES):
-            return {}
+        previous = None if self.data is None else self.data.native
         try:
-            return await read_native_resources(self.client)
+            native = (await read_native_resources(self.client)
+                      if lists_heating(listing) and recorded_query_offered(self._capabilities, QUERY_NATIVE_RESOURCES)
+                      else {})
         except GraphQLClientError as exc:
             _LOGGER.debug("Read of the native heating resources failed (%s)", type(exc).__name__)
-            return None if self.data is None else self.data.native
+            return previous
+        if listing.completeness != "complete" and previous:
+            listed = {entry.resource_id for entry in listing.resources}
+            # Omission from a partial cut does not withdraw a previously joined source.
+            return {**{record: resource for record, resource in previous.items() if resource not in listed}, **native}
+        return native
 
     async def _read_documents(
         self, catalog: CatalogMetadata | None, withheld: dict[str, str], wanted: Collection[str] | None = None,

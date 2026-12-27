@@ -57,7 +57,7 @@ def test_every_entity_keeps_its_unique_id_unit_device_class_and_state_class(upda
     assert set(updated.entities) == set(updated.registry.rows)
 
 
-def test_every_native_device_keeps_its_identifiers_and_its_entities(updated):
+def test_native_device_identifiers_and_zone_entity_placement(updated):
     before = updated.plan["registry_before"]
     for identifiers, name, _ in before["devices"]:
         row = updated.devices.async_get_device({("helianthus", identifiers[0])})
@@ -66,7 +66,9 @@ def test_every_native_device_keeps_its_identifiers_and_its_entities(updated):
             assert row.name == name
     for key, identifier, *_ in before["entities"]:
         if identifier is not None:
-            assert ("helianthus", identifier) in updated.device_of(key).identifiers
+            moved = f".{ENTRY}-zone-zone-2" in key
+            expected = f"{ENTRY}-zone-zone-2" if moved else identifier
+            assert ("helianthus", expected) in updated.device_of(key).identifiers
     names = [item for row in updated.devices.rows.values() for item in row.identifiers]
     assert len(names) == len(set(names))
 

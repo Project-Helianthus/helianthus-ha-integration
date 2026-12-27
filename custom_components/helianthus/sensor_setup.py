@@ -44,6 +44,8 @@ from .sensor_values import (
     radio_slot,
 )
 
+from .zone_parent import track_zone_entities
+
 if TYPE_CHECKING:
     from .entry_runtime import HelianthusConfigEntry, HelianthusRuntime
 
@@ -93,9 +95,10 @@ async def async_setup_entry(
     sensors.extend(_build_fm5_sensors(
         data.coordinators.fm5_coordinator, entry_id, manufacturer,
         data.identities.vr71_device_id or regulator_device_id))
+    zone_devices = {**(data.listeners.zone_parent_device_ids or {}), **data.listeners.graph_zone_devices}
     sensors.extend(_build_zone_and_dhw_sensors(
         data.coordinators.semantic_coordinator, entry_id, manufacturer, via_device,
-        regulator_device_id, data.listeners.zone_parent_device_ids or {}))
+        regulator_device_id, zone_devices, runtime=data))
     sensors.extend(_build_energy_sensors(
         data.coordinators.energy_coordinator, entry_id, via_device, manufacturer))
     for coordinator, entity_class, device_for in (
@@ -569,6 +572,8 @@ def _build_zone_and_dhw_sensors(
     via_device,
     regulator_device_id,
     zone_parent_device_ids,
+    *,
+    runtime=None,
 ) -> list[SensorEntity]:
     """Return the zone demand and valve sensors, then the DHW sensors."""
     from .sensor import HelianthusDemandSensor, HelianthusDHWStatusSensor
@@ -577,16 +582,13 @@ def _build_zone_and_dhw_sensors(
         return []
     sensors: list[SensorEntity] = []
     for zone in semantic_coordinator.data.get("zones", []) or []:
-        sensors.extend(
-            _build_zone_sensors(
-                semantic_coordinator,
-                entry_id,
-                manufacturer,
-                via_device,
-                zone,
-                _zone_target_device_id(zone, zone_parent_device_ids, regulator_device_id),
-            )
+        zone_sensors = _build_zone_sensors(
+            semantic_coordinator, entry_id, manufacturer, via_device, zone,
+            _zone_target_device_id(zone, zone_parent_device_ids, regulator_device_id),
         )
+        if runtime is not None and zone_sensors:
+            track_zone_entities(runtime, normalize_zone_id(zone["id"]), "sensor", *zone_sensors)
+        sensors.extend(zone_sensors)
     if semantic_coordinator.data.get("dhw") is not None:
         sensors.append(
             HelianthusDemandSensor(
