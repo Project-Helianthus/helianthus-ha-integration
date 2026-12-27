@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0
+
 - A grouped zone uses the thermal system in the installation hierarchy as its
   parent, including when its entities previously shared the system device.
   Existing entity IDs, units and history are preserved. Heating values whose
