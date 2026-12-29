@@ -12,7 +12,8 @@ from typing import Any
 from .const import DEFAULT_SCAN_INTERVAL
 from .coordinator_availability import recorded_paths_absent, recorded_query_offered
 from .graph_read import (
-    CatalogMetadata, FactIdentity, GraphReadError, LensResult, ResourcePage, fetch_catalog, fetch_resources, fetch_rooted_lens,
+    CatalogMetadata, FactIdentity, GraphEntry, GraphReadError, LensResult, ResourceEntry, ResourcePage,
+    fetch_catalog, fetch_lens, fetch_resources, fetch_rooted_lens,
 )
 from .resource_identity import element_key
 from .graphql import GraphQLClientError
@@ -20,6 +21,7 @@ from .semantic_snapshot import MAX_ASSET_IDS, fetch_semantic_snapshot
 from .thermal_lens_entities import QUERY_NATIVE_RESOURCES, NativeRecord, lists_heating, read_native_resources
 
 COMPOSITION_LENS = "lens.equipment_composition"
+_ELECTRICAL_LENS = "lens.electrical"
 _ROOTS = ("semantic_resources", "semantic_lens", "semantic_element_catalog", "semantic_snapshot")
 _LOGGER = logging.getLogger(__name__)
 
@@ -207,6 +209,8 @@ class SemanticSnapshotCoordinator:
             raise GraphReadError("semantic read: documents come from different cuts")
         listed = dict(listing.members)
         members = [asset_id for asset_id in listed if wanted is None or asset_id in wanted]
+        rooted = {lens.lens: lens for lens in lenses}
+        pack_facts = await self._read_pack_facts(listing, rooted, set(members), withheld)
         read_at = monotonic()
         assets: dict[str, Mapping[str, Any]] = {}
         for start in range(0, len(members), MAX_ASSET_IDS):
@@ -216,8 +220,44 @@ class SemanticSnapshotCoordinator:
                          and asset["snapshot"]["snapshot_id"] != listed[asset_id])
         for asset_id in advanced:
             del assets[asset_id]
-        return _CutRead(listing, lenses[0], catalog, tuple(fact for lens in lenses for fact in lens.facts),
-                        assets, advanced, read_at, {lens.lens: lens for lens in lenses})
+        facts = tuple(fact for lens in lenses for fact in lens.facts) + pack_facts
+        return _CutRead(listing, lenses[0], catalog, facts, assets, advanced, read_at, rooted)
+
+    async def _read_pack_facts(
+        self, listing: ResourcePage, rooted: Mapping[str, LensResult], members: set[str], withheld: dict[str, str],
+    ) -> tuple[FactIdentity, ...]:
+        """Read the electrical facts of listed packs the rooted energy reads missed."""
+        if _ELECTRICAL_LENS not in rooted:
+            return ()
+        reached = {item.resource.resource_id for lens in rooted.values() for item in lens.resources
+                   if lens.lens == _ELECTRICAL_LENS or "energy" in item.planes}
+        facts = []
+        for pack in listing.resources:
+            if (pack.kind != "resource.battery_pack" or "energy" not in pack.planes
+                    or pack.resource_id in reached or pack.asset_id not in members):
+                continue
+            try:
+                facts.extend(await self._read_pack(listing, pack, withheld))
+            except (GraphReadError, GraphQLClientError) as exc:
+                _LOGGER.debug("Standalone pack electrical read failed (%s)", type(exc).__name__)
+        return tuple(facts)
+
+    async def _read_pack(
+        self, listing: ResourcePage, pack: ResourceEntry, withheld: dict[str, str],
+    ) -> tuple[FactIdentity, ...]:
+        """Take only the current addressed resource's facts from the listed cut."""
+        entry = GraphEntry("resource", pack.resource_id)
+        lens = await fetch_lens(self.client, _ELECTRICAL_LENS, {"kind": entry.kind, "resource": pack.resource_id},
+                                "both", 0, withheld, cut_id=listing.cut_id)
+        if (lens.lens, lens.entry, lens.cut.cut_id, lens.catalog) != (
+            _ELECTRICAL_LENS, entry, listing.cut_id, listing.catalog,
+        ):
+            raise GraphReadError("standalone pack: lens, entry, cut or catalog changed")
+        addressed = [(item.resource.resource_id, item.resource.kind, item.asset_id, item.resource.state, item.depth)
+                     for item in lens.resources]
+        if addressed and addressed != [(pack.resource_id, pack.kind, pack.asset_id, "current", 0)]:
+            raise GraphReadError("standalone pack: unexpected resource")
+        return lens.facts
 
     def _joined(
         self, first: _CutRead, newest: _CutRead, unsettled: tuple[str, ...],

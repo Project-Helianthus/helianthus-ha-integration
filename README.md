@@ -100,6 +100,12 @@ equipment resource is one device, and the equipment that contains it is its
 parent device. A resource that appears later gets its entities at the next
 update.
 
+For a listed battery pack on the energy plane that the rooted energy reads
+miss, the integration reads `lens.electrical` at depth zero from the pack's
+resource ID, pinned to the listing's cut. Its facts follow the same admission
+rules as the rooted reads. The equipment composition still determines whether
+the pack has a parent device.
+
 A sensor is created when a lens carries the fact and a source promotes it, and
 is then kept. It is unavailable until its first admitted reading. Its unique ID
 contains the config entry, the resource, the element and the typed qualifiers.

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Battery packs missed by the rooted energy reads can show their measurements
+  from a direct electrical lens read at the listed cut. Each pack keeps its
+  own device, and a failed pack read leaves the other packs available.
+
 ## 0.7.0
 
 - A grouped zone uses the thermal system in the installation hierarchy as its
